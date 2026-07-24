@@ -125,8 +125,8 @@ const CATEGORY_STYLE_NOTES: Record<
 - 본문은 "메뉴판 ▼" 소제목 → "매장 내부 ▼" 소제목(외관/인테리어 사진 자리) → 음식·음료 사진별 코멘트(사진 한 자리당 1~2문장, 최대 3문장) 순서로 전개하세요. 소제목은 그 줄에 짧게 쓰고 별도 문단으로 분리하세요.
 - "메뉴판 ▼" 섹션에서 메뉴판 사진이 실제로 첨부됐는지 여부는 당신이 알 수 없습니다 — **"메뉴판 사진은 못 찍었지만"/"메뉴판 사진이 없어서" 같은 문구는 절대 쓰지 마세요.** 시스템이 메뉴판 사진을 별도로 찾아 이 소제목 바로 아래에 자동으로 붙이는데, 본문에서 사진이 없다고 단정하면 실제로는 사진이 붙어 있어도 서로 모순되는 문장이 됩니다. 가격/구성 정보만 담백하게 서술하세요.
 - 사진과 직접 연결되지 않는 감상·추임새 문장(예: "진짜 맛있었다", "기대된다", "무시하면 안 된다")을 3문장 넘게 연달아 쓰지 마세요 — 그런 문장이 길게 이어지면 사진이 붙을 자리가 없어 본문에 사진 없는 텍스트만 이어지는 구간이 생깁니다. 문장마다 구체적인 음식/메뉴 이름을 자연스럽게 섞어 사진이 고르게 붙을 수 있게 하세요(단, 마지막 총평 문단은 예외입니다).
-- "매장 내부 ▼" 섹션은 오직 매장의 물리적 분위기(소음/음악/좌석/조명 등)만 1~2문장으로 묘사하세요(예: "생각보다 시끌벅적한 분위기다. 가요도 나오고 북적북적한 느낌"). **"당황했다/당황쓰", "비추", "~하기엔 딱이다/최고다", "~가기엔 좋다/별로다" 같이 방문 목적·추천 여부·총평 뉘앙스가 조금이라도 섞인 문장은 이 섹션에 절대 쓰지 마세요.** 그런 문장이 떠오르면 이 섹션에는 쓰지 말고 전부 빼서 글 마지막 총평 문단으로 옮기고, 이 섹션은 순수 묘사 1~2문장으로만 끝내세요.
-- 마무리는 반드시 이 순서를 지키세요: (1) 총평 2~4문장 → (2) "위치는 요기 ▼" 한 줄 다음에 참고링크(지도) 마커를 그대로 남기기(위 "위치 링크 유지 규칙" 참고) → (3) "👋그럼 다들 [맛있는/즐거운/평화로운] 하루 보내세요.👋" 같은 짧은 인사. 지도가 총평보다 먼저 오면 안 됩니다. "공감/댓글 부탁드립니다" 같은 CTA 문구는 최근 글에는 없으니 쓰지 마세요.
+- "매장 내부 ▼" 섹션은 오직 매장의 물리적 분위기(소음/음악/좌석/조명 등)만 1~2문장으로 묘사하세요(예: "생각보다 시끌벅적한 분위기다. 가요도 나오고 북적북적한 느낌"). **"당황했다/당황쓰", "비추", "~하기엔 딱이다/최고다", "~가기엔 좋다/별로다" 같이 방문 목적·추천 여부·총평 뉘앙스가 조금이라도 섞인 문장은 이 섹션에 절대 쓰지 마세요.** 그런 문장이 떠오르면 이 섹션에는 쓰지 말고 전부 빼서 글 마지막 총평으로 옮기세요.
+- 마무리는 반드시 이 순서를 지키세요: (1) 총평 2~4문장 → (2) "위치는 요기 ▼" 한 줄 다음에 참고링크(지도) 마커를 그대로 남기기(위 "위치 링크 유지 규칙" 참고) → (3) "👋그럼 다들 [맛있는/즐거운/평화로운] 하루 보내세요.👋" 같은 짧은 인사. 지도가 총평보다 먼저 오면 안 됩니다. "공감/댓글 부탁드립니다" 같은 CTA 문구는 최근 글에는 없으니 쓰지 마세요. **총평 2~4문장을 전부 한 문단에 몰아 쓰지 마세요.** 전반적인 만족도("가성비 좋다", "또 오고 싶다" 등)와, 특정 대상 한정 코멘트(예: "연인끼리 가기엔 비추, 친구랑 가기엔 왕 추천"처럼 누구에게 좋고 나쁜지가 갈리는 문장)나 가격 평가처럼 논점이 달라지는 지점에서는 빈 줄로 문단을 나눠 2개 이내의 짧은 문단으로 쓰세요.
 - 문장 종결은 "~다."뿐 아니라 "~음."(명사형 캐주얼 종결, 예: "고기가 엄청 부드러움."), "~인 듯/듯."(추측형)을 자주 섞고, 가끔 "..ㅋㅋㅋ"로 얼버무리듯 끝내거나 "~당"(애교체, 예: "깜빡했당🙄")을 쓰세요.
 - 해시태그는 6~10개: "#상호명" 1~2개 + "#지역+맛집/카페/이자카야" 조합 여러 개 + "#지역+상호명" 결합형 + 대표 메뉴/특징 태그 1~2개로 구성하세요.
 - 실제 글 발췌(말투·구성 참고용, 내용은 무시. 인사말 줄바꿈 예시이므로 첫 줄과 둘째 줄이 별도 문단인 것에 주의):
@@ -896,6 +896,42 @@ function splitLongParagraphs(paragraphs: string[], maxLength = 200): string[] {
   return result
 }
 
+// 마무리 총평(computeClosingBoundary 직전 문단)이 서로 다른 논점(전반적 만족도 / 특정
+// 대상 한정 코멘트 / 가격 평가 등)을 한 문단에 몰아 쓰면, 나머지 본문은 1~3문장으로 짧게
+// 끊어지는데 이 부분만 유독 밀도 높은 글덩어리로 남아 가독성이 떨어진다(실측 확인). 총평은
+// 대개 200자 미만이라 splitLongParagraphs(char 기준)에는 걸리지 않으므로, 프롬프트 지시
+// (위 "총평 2~4문장을 전부 한 문단에 몰아 쓰지 마세요" 참고) 준수 여부와 무관하게 문장
+// 개수 기준으로 강제 재분할한다. 총평 문단 자체에 사진 마커가 붙었을 수 있어(총평도 이미지
+// 후보이므로), 마커/인용구/소제목 문단은 건너뛰고 실제 총평 텍스트 문단을 찾는다.
+function splitClosingSummary(text: string, maxSentencesPerParagraph = 2): string {
+  const paragraphs = text.split("\n\n")
+  const closingStart = computeClosingBoundary(paragraphs)
+
+  let targetIndex = closingStart - 1
+  while (
+    targetIndex > 0 &&
+    (MARKER_PARAGRAPH.test(paragraphs[targetIndex].trim()) ||
+      paragraphs[targetIndex].trim().startsWith(">") ||
+      ANY_HEADING_PATTERN.test(paragraphs[targetIndex].trim()))
+  ) {
+    targetIndex--
+  }
+
+  const target = paragraphs[targetIndex]
+  if (!target || target.trim().startsWith("#")) return text
+
+  const sentences = target.split(/(?<=[.!?])\s+/).filter(Boolean)
+  if (sentences.length <= maxSentencesPerParagraph) return text
+
+  const chunks: string[] = []
+  for (let i = 0; i < sentences.length; i += maxSentencesPerParagraph) {
+    chunks.push(sentences.slice(i, i + maxSentencesPerParagraph).join(" "))
+  }
+
+  paragraphs.splice(targetIndex, 1, ...chunks)
+  return paragraphs.join("\n\n")
+}
+
 // notion.ts의 NARRATIVE_BLOCK_TYPES와 동일한 집합(사진/링크류를 제외한 서술형 블록).
 // notion.ts는 이 상수를 export하지 않으므로 여기서 동일하게 정의해 재사용한다.
 const NARRATIVE_BLOCK_TYPES = new Set<NotionBlock["type"]>([
@@ -1056,7 +1092,8 @@ async function insertImages(
   }
 
   const candidates = getVisualParagraphCandidates(paragraphs)
-  if (candidates.length === 0) return { text: paragraphs.join("\n\n"), leadImageUrl }
+  if (candidates.length === 0)
+    return { text: splitClosingSummary(paragraphs.join("\n\n")), leadImageUrl }
 
   // 이미지 목표 개수를 "카테고리 최소값" 또는 "글 길이 기반값" 중 더 큰 값으로 결정
   const minImageCount = entry?.aiImageCount ?? DEFAULT_AI_IMAGE_COUNT
@@ -1066,7 +1103,8 @@ async function insertImages(
 
   const shortfall = Math.max(targetCount - attachments.length, 0)
   const totalSlots = attachments.length + shortfall
-  if (totalSlots === 0) return { text: paragraphs.join("\n\n"), leadImageUrl }
+  if (totalSlots === 0)
+    return { text: splitClosingSummary(paragraphs.join("\n\n")), leadImageUrl }
 
   const picker = createLeastUsedPicker(candidates)
 
@@ -1414,7 +1452,7 @@ async function insertImages(
     result[paragraphIndex] = `${markers.join("\n\n")}\n\n${result[paragraphIndex]}`
   })
 
-  return { text: result.join("\n\n"), leadImageUrl }
+  return { text: splitClosingSummary(result.join("\n\n")), leadImageUrl }
 }
 
 export interface NaverDraftResult {

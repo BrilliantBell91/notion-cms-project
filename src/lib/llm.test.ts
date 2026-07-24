@@ -1810,6 +1810,32 @@ describe("llm", () => {
       expect(dessertMarkerIndex).toBeGreaterThan(p9Index)
       expect(dessertMarkerIndex).toBeLessThan(p10Index)
     })
+
+    it("총평이 서로 다른 논점의 여러 문장을 한 문단에 몰아 쓰면, 2문장 단위로 강제 재분할한다 (회귀 테스트)", async () => {
+      process.env.LLM_API_KEY = "test-key"
+      // 전반적 총평(1문장) + 특정 대상 한정 코멘트(2문장) + 가격 평가(1문장), 총 4문장이
+      // 한 문단에 몰려 있는 상황(실측 확인: 오마카세 후기에서 이 부분만 줄바꿈 없이 이어짐).
+      const closingSummary =
+        "가성비 좋게 오마카세를 즐기고 싶은 날 오면 좋을 것 같다. " +
+        "간만에 남편이랑 먹으러 간건데 생각했던 조용한 분위기가 아니라서 조금 당황했다. " +
+        "연인과 특별한 기념일에 가기엔 비추, 친구랑 편하게 먹으러 가기엔 왕 추천이다. " +
+        "5만원에 이 정도 코스면 훌륭한 듯."
+      generateContentMock.mockResolvedValueOnce({
+        text: `안녕하세요, 아기부리새예요.🙌\n\n가게 분위기는 아늑하다.\n\n${closingSummary}\n\n위치는 요기 ▼\n\n[참고링크 - 지도: https://map.naver.com/p/entry/place/123]\n\n👋그럼 다들 맛있는 하루 보내세요.👋\n\n#맛집 #오마카세`,
+      })
+
+      const { content: result } = await generateNaverDraft(mockPost)
+
+      // 4문장이 한 문단이 아니라, 2문장씩 빈 줄로 나뉜 두 문단으로 쪼개져야 한다.
+      expect(result).toContain("조금 당황했다.\n\n연인과 특별한 기념일")
+      // 총평이 쪼개져도 순서(총평 → 지도 → 마무리 인사)는 그대로 유지되어야 한다.
+      const summaryIndex = result.indexOf("가성비 좋게")
+      const mapIndex = result.indexOf("위치는 요기")
+      const greetingIndex = result.indexOf("그럼 다들")
+      expect(summaryIndex).toBeGreaterThan(-1)
+      expect(mapIndex).toBeGreaterThan(summaryIndex)
+      expect(greetingIndex).toBeGreaterThan(mapIndex)
+    })
   })
 
   describe("redistributeForDensity", () => {
