@@ -628,7 +628,8 @@ export function redistributeForDensity(
   result.forEach((idx) => countAt.set(idx, (countAt.get(idx) ?? 0) + 1))
 
   let gapRun = 0
-  for (const candidateIndex of orderedCandidates) {
+  for (let candidatePos = 0; candidatePos < orderedCandidates.length; candidatePos++) {
+    const candidateIndex = orderedCandidates[candidatePos]
     const isUsed = (countAt.get(candidateIndex) ?? 0) > 0
     if (isUsed) {
       gapRun = 0
@@ -637,7 +638,24 @@ export function redistributeForDensity(
     gapRun++
     if (gapRun <= maxGap) continue
 
-    const donorMemberIndex = result.findIndex((idx) => (countAt.get(idx) ?? 0) > 1)
+    // 빌릴 여분(같은 문단에 2장 이상 몰린 멤버)이 여러 곳에 있으면, result 배열 순서상
+    // 가장 먼저 나온 것을 무조건 고르지 않고 이 공백과 가장 가까운(=같은 코스 구간일
+    // 가능성이 높은) 여분을 고른다. 예전엔 첫 매치를 그냥 가져다 썼는데, 이러면 완전히
+    // 다른 코스(예: 전채 문단에 2장 몰린 것)의 사진이 저 멀리 떨어진 공백(예: 요리 구간)
+    // 으로 옮겨져 원래 정확히 매칭됐던 사진이 엉뚱한 문단에 붙는 사고로 이어졌다(실측
+    // 확인: 샐러드/계란찜/참치뱃살 사진이 글과 안 맞는 위치로 이동). 가까운 여분을
+    // 고르면 이동 거리가 짧아 코스 순서/문맥이 깨질 위험이 줄어든다.
+    let donorMemberIndex = -1
+    let donorDistance = Infinity
+    result.forEach((idx, i) => {
+      if ((countAt.get(idx) ?? 0) <= 1) return
+      const donorPos = orderedCandidates.indexOf(idx)
+      const distance = donorPos === -1 ? Infinity : Math.abs(donorPos - candidatePos)
+      if (distance < donorDistance) {
+        donorDistance = distance
+        donorMemberIndex = i
+      }
+    })
     if (donorMemberIndex === -1) continue // 빌려올 여분이 없으면 공백을 그대로 둔다.
 
     const donorParagraph = result[donorMemberIndex]
@@ -1239,7 +1257,18 @@ async function insertImages(
         (earliestDessertCandidateIndex === undefined || index < earliestDessertCandidateIndex)
     )
     const middleCandidates = trimHeadAndTail(basePool)
-    const candidateParagraphs = middleCandidates.map((index) => ({ index, text: paragraphs[index] }))
+    // 매칭(LLM/결정론적 monotonic) 단계는 trimHeadAndTail이 아니라 basePool(전체 후보)을
+    // 써야 한다 — trimHeadAndTail은 "빈 문단에 사진을 억지로 끼워넣지 않기 위한 간격
+    // 채우기용" 중반부 제한인데, 잡담(ATMOSPHERE_COMMENT_PATTERN)이 이미 candidates에서
+    // 걸러진 뒤라 남은 후보의 맨 앞은 대개 이미 코스의 첫 음식(전채) 문단이다. 여기에
+    // trimHeadAndTail의 퍼센트 트리밍을 또 적용하면 그 문단이 매칭 후보에서 통째로
+    // 빠져, 실제로는 캡션과 정확히 겹치는 사진(예: "계란찜"/"샐러드")이 매칭 대상에서
+    // 사라지고 한두 문단 뒤(예: 사시미 소개 문단)로 밀려 붙는 사고로 이어진다(실측 확인:
+    // 샐러드/계란찜 사진이 사시미 문단에, 참치뱃살 사진이 엉뚱한 문단에 붙음). 간격
+    // 채우기(middlePicker)와 밀도 재분배(redistributeForDensity)는 이 "중반부만" 제한을
+    // 그대로 유지한다 — 그쪽은 애초에 매칭이 실패한 사진을 고르게 흩뿌리는 용도라 도입부/
+    // 마무리를 피하는 게 여전히 맞다.
+    const candidateParagraphs = basePool.map((index) => ({ index, text: paragraphs[index] }))
 
     const groupCaptions = groupSimilarImages(nonDessertEntries.map(({ analysis }) => analysis.caption)).map(
       (group) => ({

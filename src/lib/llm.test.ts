@@ -1844,5 +1844,22 @@ describe("llm", () => {
 
       expect(result).toEqual([1, 4])
     })
+
+    it("멀리 떨어진 여분보다 공백에 더 가까운 여분을 우선 빌려온다 (회귀 테스트: 전혀 다른 코스의 사진이 멀리 이동하던 문제)", () => {
+      // 문단9에 사진 2장(공백과 먼 여분), 문단2에 사진 2장(공백과 가까운 여분)이 몰려
+      // 있고, 문단3~5에는 사진이 전혀 없어(gapRun=3>maxGap=2) 공백이 생긴다. 예전 로직은
+      // result 배열상 먼저 등장하는 여분(문단9)을 무조건 가져다 써서, 완전히 다른 코스의
+      // 사진이 멀리 떨어진 공백으로 이동하는 사고(실측: 샐러드/계란찜/참치뱃살 사진 이동)로
+      // 이어졌다. 새 로직은 공백과의 거리가 더 가까운 문단2의 여분을 선택해야 한다.
+      const memberParagraphIndex = [9, 9, 2, 2]
+      const orderedCandidates = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+      const result = redistributeForDensity(memberParagraphIndex, orderedCandidates, 2)
+
+      const fillerMemberIndex = result.findIndex((idx) => idx === 5)
+      expect(fillerMemberIndex).toBeGreaterThanOrEqual(0)
+      // 공백(문단5)을 메운 사진은 "문단2" 쪽 여분(가까운 쪽)이어야지, "문단9" 쪽 여분(먼 쪽)이면 안 된다.
+      expect(memberParagraphIndex[fillerMemberIndex]).toBe(2)
+    })
   })
 })
