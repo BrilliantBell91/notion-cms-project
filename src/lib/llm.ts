@@ -328,12 +328,16 @@ function buildUserMessage(post: Post, verifiedPlaceInfoText: string): string {
   const tagsText = post.tags.length
     ? post.tags.join(", ")
     : "(입력 없음 - 아래 스타일에 맞는 해시태그를 직접 구성)"
+  const aiInstructions = post.aiInstructions?.trim()
+  const aiInstructionsText = aiInstructions
+    ? `\n이번 글 전용 요구사항 (사용자 직접 지정 - 아래 스타일 가이드보다 우선 적용): ${aiInstructions}`
+    : ""
 
   return `다음 Notion 글을 위 스타일 가이드에 맞춰 네이버 블로그 포스팅용으로 재작성해주세요.
 
 제목: ${post.title}
 카테고리: ${post.category}
-필수 포함 해시태그: ${tagsText}
+필수 포함 해시태그: ${tagsText}${aiInstructionsText}
 
 본문:
 ${post.content || "(본문 텍스트 없음 - 아래 첨부 정보를 참고해 작성)"}${linkMarkersText ? `\n\n${linkMarkersText}` : ""}${imageHintsText}${verifiedPlaceInfoText}${keywordsText}`
@@ -1345,7 +1349,12 @@ async function insertImages(
     // (사용자 요청: 순서 무관 내용 매칭) — 배정된 항목은 그대로 신뢰하되, 한 문단에
     // MAX_IMAGES_PER_PARAGRAPH를 넘겨 배정된 초과분만 무효화해 아래 폴백에 넘긴다.
     try {
-      const llmResult = await matchImagesToParagraphsViaLlm(apiKey, nonDessertImages, candidateParagraphs)
+      const llmResult = await matchImagesToParagraphsViaLlm(
+        apiKey,
+        nonDessertImages,
+        candidateParagraphs,
+        post.aiInstructions
+      )
       llmResult?.forEach((paragraphIndex, memberIndex) => {
         if (paragraphIndex !== null && hasRoom(paragraphIndex)) assign(memberIndex, paragraphIndex)
       })

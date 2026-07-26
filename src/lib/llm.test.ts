@@ -198,6 +198,17 @@ describe("llm", () => {
       expect(callArgs.contents).toContain("숙성회, 오션뷰")
     })
 
+    it("aiInstructions(Notion 'AI Requirements' 속성)가 있으면 최우선 지시로 사용자 메시지에 들어간다", async () => {
+      process.env.LLM_API_KEY = "test-key"
+      generateContentMock.mockResolvedValueOnce({ text: "생성된 초안 내용" })
+
+      await generateNaverDraft({ ...mockPost, aiInstructions: "디저트 사진을 가장 먼저 언급해줘" })
+
+      const callArgs = generateContentMock.mock.calls[0][0]
+      expect(callArgs.contents).toContain("이번 글 전용 요구사항")
+      expect(callArgs.contents).toContain("디저트 사진을 가장 먼저 언급해줘")
+    })
+
     it("링크 첨부는 마커로 사용자 메시지에 들어가지만, 사진 첨부는 URL 마커 없이 캡션 힌트만 들어간다", async () => {
       process.env.LLM_API_KEY = "test-key"
       generateContentMock.mockResolvedValueOnce({ text: "생성된 초안 내용" })

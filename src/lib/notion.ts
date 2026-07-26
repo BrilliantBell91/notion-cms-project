@@ -98,6 +98,15 @@ function getUrl(page: PageObjectResponse, name: string): string | undefined {
   return prop?.type === "url" ? (prop.url ?? undefined) : undefined
 }
 
+// "AI Requirements" 속성 등 rich_text 단일 문자열을 그대로 읽는다(Tags/Content와 달리
+// 쉼표로 쪼개지 않음 - 자유 서술형 문장이기 때문).
+function getRichText(page: PageObjectResponse, name: string): string | undefined {
+  const prop = page.properties[name]
+  if (prop?.type !== "rich_text") return undefined
+  const text = richTextToPlainText(prop.rich_text).trim()
+  return text || undefined
+}
+
 function getCoverImageUrl(page: PageObjectResponse): string | undefined {
   if (!page.cover) return undefined
   return page.cover.type === "external" ? page.cover.external.url : page.cover.file.url
@@ -275,6 +284,7 @@ async function mapPageToPost(page: PageObjectResponse): Promise<Post> {
     thumbnailBlockId: thumbnailBlock?.id,
     thumbnailSource: thumbnailBlock ? "block" : propertyImageFallback ? "property" : undefined,
     keywords: getKeywords(page, "Content"),
+    aiInstructions: getRichText(page, "AI Requirements"),
     contentAttachments,
     createdAt: new Date(page.created_time),
     updatedAt: new Date(page.last_edited_time),

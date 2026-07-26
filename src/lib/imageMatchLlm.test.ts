@@ -113,6 +113,23 @@ describe("imageMatchLlm", () => {
       expect(result).toBeNull()
       expect(generateContentMock).not.toHaveBeenCalled()
     })
+
+    it("instructions를 넘기면 프롬프트에 사용자 지정 배치 요구사항으로 포함된다", async () => {
+      generateContentMock.mockResolvedValueOnce({
+        text: '[{"image":1,"paragraph":1},{"image":2,"paragraph":2}]',
+      })
+
+      await matchImagesToParagraphsViaLlm(
+        "test-key",
+        images,
+        paragraphs,
+        "사시미 사진을 샐러드보다 먼저 배치해줘"
+      )
+
+      const prompt = generateContentMock.mock.calls[0][0].contents
+      expect(prompt).toContain("사용자 지정 배치 요구사항")
+      expect(prompt).toContain("사시미 사진을 샐러드보다 먼저 배치해줘")
+    })
   })
 
   describe("respectsCourseOrder", () => {

@@ -40,7 +40,11 @@ const STAGE_LABELS: Record<number, string> = {
   4: "디저트",
 }
 
-function buildPrompt(images: MatchableImage[], paragraphs: MatchableParagraph[]): string {
+function buildPrompt(
+  images: MatchableImage[],
+  paragraphs: MatchableParagraph[],
+  instructions?: string
+): string {
   const imageLines = images
     .map((img, i) => {
       const stageLabel = img.courseStage in STAGE_LABELS ? STAGE_LABELS[img.courseStage] : "알수없음"
@@ -48,6 +52,9 @@ function buildPrompt(images: MatchableImage[], paragraphs: MatchableParagraph[])
     })
     .join("\n")
   const paragraphLines = paragraphs.map((p, i) => `P${i + 1}) ${p.text.slice(0, 120)}`).join("\n")
+  const instructionsText = instructions?.trim()
+    ? `\n사용자 지정 배치 요구사항 (있으면 아래 일반 규칙보다 우선 참고): ${instructions.trim()}\n`
+    : ""
 
   return `아래는 블로그 글의 문단 목록과, 그 글에 첨부할 사진들의 설명(캡션)입니다.
 
@@ -58,7 +65,7 @@ ${paragraphLines}
 ${imageLines}
 
 각 사진(I1~I${images.length})을 내용상 가장 어울리는 문단 번호(P1~P${paragraphs.length})에 배정하세요. 사진은 배정된 문단 바로 위에 표시됩니다(사진 → 그 사진을 설명하는 문단 순서) — 그 사진의 내용을 실제로 언급/묘사하는 문단을 고르세요.
-규칙:
+${instructionsText}규칙:
 1. 사진 설명과 문단 내용이 실제로 일치해야 합니다(예: "샐러드" 사진은 샐러드를 언급하는 문단에 배정). 문서 안에서 사진이나 문단이 나온 순서는 신경 쓰지 마세요 — 내용이 맞으면 순서와 상관없이 배정하세요.
 2. 사진은 가급적 서로 다른 문단에 1장씩 배정하세요. 내용상 같은 문단에 몰릴 수밖에 없어도 한 문단에 3장 이상 배정하지 마세요.
 3. 다른 설명 없이 아래 형식의 JSON 배열만 출력하세요: [{"image":1,"paragraph":3},{"image":2,"paragraph":3}]`
@@ -138,11 +145,12 @@ async function callMatchModel(apiKey: string, prompt: string): Promise<string | 
 export async function matchImagesToParagraphsViaLlm(
   apiKey: string,
   images: MatchableImage[],
-  candidateParagraphs: MatchableParagraph[]
+  candidateParagraphs: MatchableParagraph[],
+  instructions?: string
 ): Promise<(number | null)[] | null> {
   if (images.length === 0 || candidateParagraphs.length === 0) return null
 
-  const prompt = buildPrompt(images, candidateParagraphs)
+  const prompt = buildPrompt(images, candidateParagraphs, instructions)
 
   let responseText: string | null = null
   try {

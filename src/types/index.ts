@@ -62,6 +62,7 @@ export interface Post {
   // 부담을 피하기 위해 일반 <img> 태그로 렌더링해야 한다(NaverDraftView와 동일한 이유).
   thumbnailSource?: "block" | "property" | "draft"
   keywords?: string[] // Notion "Content" 속성(글의 핵심 내용) - 있으면 네이버 초안에 반드시 포함
+  aiInstructions?: string // Notion "AI Requirements" 속성 - 이 글에 한해 최우선 반영할 사용자 지시(본문 내용 + 사진 배치 힌트)
   contentAttachments?: LlmAttachment[] // 네이버 초안 생성용 사진/링크 첨부 (공개 사이트에는 노출 안 함)
   createdAt: Date
   updatedAt: Date
