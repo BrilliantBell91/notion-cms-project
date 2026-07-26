@@ -270,7 +270,12 @@ export function captionsShareKeyword(a: string, b: string): boolean {
 // 먼저 그 자리를 차지한다.
 export function matchImagesToParagraphs(
   images: { caption: string }[],
-  candidateParagraphs: { index: number; text: string }[]
+  candidateParagraphs: { index: number; text: string }[],
+  // 한 문단에 몰릴 수 있는 사진 장수 상한. 기본값 1(문단당 사진 1장)은 순서 무관 최고점
+  // 매칭의 원래 동작을 그대로 유지한다. "비슷한 캡션의 사진 여러 장이 같은 문단에 자연스럽게
+  // 모이는" 상황(예: 초밥 사진 여러 장)을 허용하되 8장씩 쌓이는 사고(실측 확인)를 막기
+  // 위해, 호출부(llm.ts)는 2를 넘겨 완만하게만 허용한다.
+  maxPerParagraph = 1
 ): (number | null)[] {
   const results: (number | null)[] = images.map(() => null)
   if (candidateParagraphs.length === 0) return results
@@ -287,12 +292,13 @@ export function matchImagesToParagraphs(
   // 점수 내림차순(동점이면 원래 순서 유지 — Array.sort는 안정 정렬).
   scoredPairs.sort((a, b) => b.score - a.score)
 
-  const usedParagraphs = new Set<number>()
+  const usedCountByParagraph = new Map<number, number>()
   const assignedImages = new Set<number>()
   for (const { imageIndex, paragraphIndex } of scoredPairs) {
-    if (assignedImages.has(imageIndex) || usedParagraphs.has(paragraphIndex)) continue
+    if (assignedImages.has(imageIndex)) continue
+    if ((usedCountByParagraph.get(paragraphIndex) ?? 0) >= maxPerParagraph) continue
     results[imageIndex] = paragraphIndex
-    usedParagraphs.add(paragraphIndex)
+    usedCountByParagraph.set(paragraphIndex, (usedCountByParagraph.get(paragraphIndex) ?? 0) + 1)
     assignedImages.add(imageIndex)
   }
 

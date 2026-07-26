@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { generateNaverDraft, MODEL_FALLBACK_CHAIN, redistributeForDensity } from "./llm"
-import type { Post } from "@/types"
+import { generateNaverDraft, MODEL_FALLBACK_CHAIN, redistributeForDensity, buildImageAnchorMap } from "./llm"
+import type { Post, NotionBlock } from "@/types"
 
 const generateContentMock = vi.fn()
 const {
@@ -1362,11 +1362,12 @@ describe("llm", () => {
       expect(dessertMarkerIndex).toBeLessThan(dessertParagraphIndex)
     })
 
-    it("그룹 상한을 넘는 같은 종류의 사진(4번째 초밥 사진)은 무관한 문단이 아니라 나머지 초밥 사진들과 같은 문단에 합류한다 (회귀 테스트)", async () => {
-      // 실측 확인된 사고: 초밥 사진이 4장인데 그룹 상한(MAX_SIMILAR_GROUP_SIZE=3) 때문에
-      // 3장만 묶이고 남은 1장이 문단 매칭에도 실패해, "매장 내부" 소개 문단처럼 전혀
-      // 무관한 위치에 떨어졌다. 매칭 실패한 사진이라도 캡션이 겹치는(=같은 종류) 이미
-      // 배치된 그룹이 있으면 그 문단에 합류해야 한다.
+    it("한 문단에 사진이 몰릴 수 있는 같은 종류의 사진(초밥 4장)이 있어도 한 문단에 3장 이상 쌓이지 않는다 (회귀 테스트)", async () => {
+      // 실측 확인된 사고: 캡션이 겹치는 사진을 무제한으로 그룹핑해 한 문단에 몰아
+      // 배치하던 예전 방식은 초밥 사진 8장이 한 문단에 통째로 쌓이는 사고로 이어졌다.
+      // "순서 상관없이 내용이 맞는 문단에 매칭해달라"는 요청에 따라 상한(문단당
+      // 2장)을 두었으므로, 같은 종류 사진이 상한보다 많아도(4장) 한 문단에 2장까지만
+      // 묶이고 나머지는 다른 문단으로 분산되어야 한다.
       process.env.LLM_API_KEY = "test-key"
       generateContentMock.mockResolvedValueOnce({
         text: "안녕하세요.\n\n매장 내부는 아늑하고 조용한 느낌이었다 전체적으로 깔끔했음.\n\n오늘은 초밥을 먹었는데 정말 신선하고 맛있었습니다.\n\n마무리 인사.",
@@ -1382,19 +1383,67 @@ describe("llm", () => {
         ],
       })
 
-      const sushiParagraphIndex = result.indexOf("오늘은 초밥을 먹었는데")
-      // "사진 → 설명" 순서라 초밥 사진들은 초밥 문단 자신의 "바로 앞"(직전 문단인 매장
-      // 내부 문단이 끝나는 지점)에 붙는다. 이 위치는 텍스트상 매장 내부 문단과 초밥
-      // 문단 사이에 있으므로, "매장 내부 문단 자체(청크)에는 사진이 붙지 않는다"는
-      // 원래 의도는 위치 슬라이스가 아니라 매장 내부 문단 청크 자체로 검증해야 한다.
-      const interiorChunk = result.split("\n\n").find((p) => p.startsWith("매장 내부는 아늑하고"))
-
-      // "매장 내부" 문단 자체에는 초밥 사진이 하나도 끼어들지 않는다
-      expect(interiorChunk).not.toContain("[사진 원본")
-      // 네 장 모두 초밥 문단 자신의 바로 앞(=같은 자리)에 위치한다
+      // 전부 포함 불변식: 네 장 모두 본문 어딘가에 반드시 포함된다
       ;["sushi1", "sushi2", "sushi3", "sushi4"].forEach((name) => {
-        expect(result.indexOf(`https://s3.example.com/${name}.jpg`)).toBeLessThan(sushiParagraphIndex)
+        expect(result).toContain(`https://s3.example.com/${name}.jpg`)
       })
+
+      // 사진 마커가 연달아 몰린 최대 길이(같은 문단 앞에 쌓인 사진 수)가 상한(2장)을
+      // 넘지 않는다 — 8장이 한 문단에 쌓이던 사고의 재발 방지 핵심 검증.
+      const chunks = result.split("\n\n")
+      let maxConsecutiveMarkers = 0
+      let current = 0
+      for (const chunk of chunks) {
+        if (chunk.trim().startsWith("[사진 원본")) {
+          current++
+          maxConsecutiveMarkers = Math.max(maxConsecutiveMarkers, current)
+        } else {
+          current = 0
+        }
+      }
+      expect(maxConsecutiveMarkers).toBeLessThanOrEqual(2)
+
+      // 캡션과 실제로 겹치는 "초밥" 문단에는 적어도 2장(상한만큼)이 내용 매칭으로
+      // 정확히 배치된다.
+      const sushiParagraphIndex = result.indexOf("오늘은 초밥을 먹었는데")
+      const matchedNearSushi = ["sushi1", "sushi2", "sushi3", "sushi4"].filter(
+        (name) => result.indexOf(`https://s3.example.com/${name}.jpg`) < sushiParagraphIndex
+      )
+      expect(matchedNearSushi.length).toBeGreaterThanOrEqual(2)
+    })
+
+    it("첨부 순서와 문단 순서가 뒤바뀌어도(나중 사진이 앞쪽 문단과, 먼저 온 사진이 뒤쪽 문단과 매칭) 내용 기준으로 정확히 배치된다 (순서 무시 정책 검증)", async () => {
+      // "순서 상관없이 글과 매칭되게 맵핑해달라"는 요청 검증: 첨부 순서상 두 번째로
+      // 온 사진("사시미")이 실제로는 본문 앞쪽 문단을 설명하고, 첨부 순서상 첫 번째로
+      // 온 사진("초밥")은 본문 뒤쪽 문단을 설명하는 뒤바뀐 상황에서도, 순서가 아니라
+      // 내용(캡션 겹침)을 기준으로 각자 올바른 문단에 배치되어야 한다.
+      process.env.LLM_API_KEY = "test-key"
+      generateContentMock.mockResolvedValueOnce({
+        text: "안녕하세요.\n\n먼저 신선한 사시미가 나왔는데 훌륭했다.\n\n이어서 다양한 초밥이 나왔는데 알찼다.\n\n마무리 인사.",
+      })
+
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        contentAttachments: [
+          // 첨부 순서상 첫 번째지만, 내용상으로는 본문 "뒤쪽" 문단(초밥)에 어울린다.
+          { kind: "image", url: "https://s3.example.com/sushi.jpg", label: "초밥 클로즈업" },
+          // 첨부 순서상 두 번째지만, 내용상으로는 본문 "앞쪽" 문단(사시미)에 어울린다.
+          { kind: "image", url: "https://s3.example.com/sashimi.jpg", label: "사시미 클로즈업" },
+        ],
+      })
+
+      const sashimiMarkerIndex = result.indexOf("https://s3.example.com/sashimi.jpg")
+      const sashimiParagraphIndex = result.indexOf("먼저 신선한 사시미가")
+      const sushiMarkerIndex = result.indexOf("https://s3.example.com/sushi.jpg")
+      const sushiParagraphIndex = result.indexOf("이어서 다양한 초밥이")
+
+      // 사시미 사진은 첨부 순서상 뒤(2번째)여도 사시미 문단 바로 앞에 위치한다.
+      expect(sashimiMarkerIndex).toBeGreaterThan(-1)
+      expect(sashimiMarkerIndex).toBeLessThan(sashimiParagraphIndex)
+      // 초밥 사진은 첨부 순서상 앞(1번째)이어도 초밥 문단 바로 앞(=사시미 문단보다 뒤)에 위치한다.
+      expect(sushiMarkerIndex).toBeGreaterThan(-1)
+      expect(sushiMarkerIndex).toBeLessThan(sushiParagraphIndex)
+      expect(sushiMarkerIndex).toBeGreaterThan(sashimiParagraphIndex)
     })
 
     it("본문 어디에도 언급되지 않아 매칭에 실패한 음식 사진이 '매장 내부' 잡담 구간에는 떨어지지 않는다 (회귀 테스트)", async () => {
@@ -1743,11 +1792,9 @@ describe("llm", () => {
       expect(sashimiMarkerIndex).toBeGreaterThan(-1)
       expect(sushiMarkerIndex).toBeGreaterThan(-1)
 
-      // 코스 순서(전채→회→초밥)가 문단 순서와 함께 보존된다
-      expect(appetizerMarkerIndex).toBeLessThan(sashimiMarkerIndex)
-      expect(sashimiMarkerIndex).toBeLessThan(sushiMarkerIndex)
-
-      // 디저트는 다른 모든 음식 사진보다 항상 뒤에 위치한다
+      // "순서 상관없이 내용이 맞는 문단에 매칭해달라"는 요청에 따라 비-디저트 사진들
+      // 사이의 코스 순서(전채→회→초밥) 강제는 더 이상 검증하지 않는다(의도적 정책 변경).
+      // 디저트만은 여전히 다른 모든 음식 사진보다 항상 뒤에 위치해야 한다.
       expect(dessertMarkerIndex).toBeGreaterThan(appetizerMarkerIndex)
       expect(dessertMarkerIndex).toBeGreaterThan(sashimiMarkerIndex)
       expect(dessertMarkerIndex).toBeGreaterThan(sushiMarkerIndex)
@@ -1886,6 +1933,66 @@ describe("llm", () => {
       expect(fillerMemberIndex).toBeGreaterThanOrEqual(0)
       // 공백(문단5)을 메운 사진은 "문단2" 쪽 여분(가까운 쪽)이어야지, "문단9" 쪽 여분(먼 쪽)이면 안 된다.
       expect(memberParagraphIndex[fillerMemberIndex]).toBe(2)
+    })
+
+    it("내용 매칭으로 확정된 멤버(protectedMemberIndexes)는 donor로 빌려가지 않는다", () => {
+      // 정확히 매칭된 사진을 공백 메우기 때문에 다시 옮기면 "매칭이 맞았는데 재배치로
+      // 다시 틀어지는" 역효과가 난다. 문단2에 여분 2장이 있어도 그 멤버들이 보호
+      // 대상이면 공백을 채우지 못하고 그대로 둬야 한다.
+      const memberParagraphIndex = [2, 2]
+      const orderedCandidates = [1, 2, 3, 4, 5, 6]
+      const protectedMemberIndexes = new Set([0, 1])
+
+      const result = redistributeForDensity(memberParagraphIndex, orderedCandidates, 2, protectedMemberIndexes)
+
+      expect(result).toEqual([2, 2])
+    })
+  })
+
+  describe("buildImageAnchorMap", () => {
+    const image = (id: string, url: string, caption = ""): NotionBlock => ({
+      id,
+      type: "image",
+      content: caption,
+      imageUrl: url,
+    })
+    const text = (id: string, content: string): NotionBlock => ({ id, type: "paragraph", content })
+
+    it("[사진][설명] 구조에서 두 번째 사진부터 앵커가 직전 사진의 설명으로 밀리지 않고 자기 자신의 직후 텍스트를 가리킨다 (회귀 테스트)", () => {
+      // 실측 확인된 사고: 저자가 [사진A][설명A][사진B][설명B] 순으로 쓰면, 예전 구현은
+      // 사진B의 앵커로 "설명B"가 아니라 "설명A"를 골라 매칭 전체가 한 칸씩 밀렸다.
+      const blocks: NotionBlock[] = [
+        image("img-a", "https://example.com/a.jpg"),
+        text("t-a", "샐러드와 계란찜이 나왔다"),
+        image("img-b", "https://example.com/b.jpg"),
+        text("t-b", "사시미 5점이 나왔다"),
+        image("img-c", "https://example.com/c.jpg"),
+        text("t-c", "참치뱃살이 나왔다"),
+      ]
+
+      const anchorMap = buildImageAnchorMap(blocks)
+
+      expect(anchorMap.get("https://example.com/a.jpg")).toContain("샐러드와 계란찜이 나왔다")
+      expect(anchorMap.get("https://example.com/b.jpg")).toContain("사시미 5점이 나왔다")
+      expect(anchorMap.get("https://example.com/b.jpg")).not.toContain("샐러드와 계란찜이 나왔다")
+      expect(anchorMap.get("https://example.com/c.jpg")).toContain("참치뱃살이 나왔다")
+      expect(anchorMap.get("https://example.com/c.jpg")).not.toContain("사시미 5점이 나왔다")
+    })
+
+    it("사진 바로 다음에 텍스트가 없으면(사진이 연달아 붙음) 직전 텍스트를 보조로 사용한다", () => {
+      const blocks: NotionBlock[] = [
+        text("t-0", "오늘의 코스"),
+        image("img-a", "https://example.com/a.jpg"),
+        image("img-b", "https://example.com/b.jpg"),
+        text("t-a", "샐러드가 나왔다"),
+      ]
+
+      const anchorMap = buildImageAnchorMap(blocks)
+
+      // img-a는 직후가 다른 사진(img-b)이라 직후 텍스트가 없으므로, 직전 텍스트("오늘의 코스")를 보조로 쓴다.
+      expect(anchorMap.get("https://example.com/a.jpg")).toContain("오늘의 코스")
+      // img-b는 직후 텍스트("샐러드가 나왔다")가 있으므로 그것을 우선 사용한다.
+      expect(anchorMap.get("https://example.com/b.jpg")).toContain("샐러드가 나왔다")
     })
   })
 })

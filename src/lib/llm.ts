@@ -8,13 +8,12 @@ import {
 import { searchRealImages, searchGoogleImages } from "./imageSearch"
 import {
   analyzeImagesBatch,
-  matchImagesMonotonicByStage,
-  groupSimilarImages,
+  matchImagesToParagraphs,
   captionsShareKeyword,
   DESSERT_CAPTION_PATTERN,
   COURSE_STAGE_DESSERT,
 } from "./imageMatching"
-import { matchImagesToParagraphsViaLlm, respectsCourseOrder } from "./imageMatchLlm"
+import { matchImagesToParagraphsViaLlm } from "./imageMatchLlm"
 import { searchNaverPlace } from "./naverLocalSearch"
 import { extractNaverPlaceId, fetchNaverPlaceDetail, fetchNaverPlacePhotos } from "./naverPlaceDetail"
 import { inferFacilityFromReviews } from "./naverReviewSearch"
@@ -621,7 +620,12 @@ function createSpacedGapPicker(pool: number[]) {
 export function redistributeForDensity(
   memberParagraphIndex: number[],
   orderedCandidates: number[],
-  maxGap: number
+  maxGap: number,
+  // 내용 매칭(캡션/앵커가 실제로 그 문단과 겹쳐서 배정된 것)으로 확정된 멤버의 인덱스.
+  // 이 멤버들은 donor(빌려줄 여분)로 뽑히지 않는다 — 정확히 매칭된 사진을 공백 메우기
+  // 때문에 엉뚱한 문단으로 옮기면 "매칭이 맞았는데 재배치로 다시 틀어지는" 역효과가
+  // 나기 때문이다. 폴백(위치 기반)으로 배치된 멤버만 이동 대상으로 남는다.
+  protectedMemberIndexes?: Set<number>
 ): number[] {
   const result = [...memberParagraphIndex]
   const countAt = new Map<number, number>()
@@ -648,6 +652,7 @@ export function redistributeForDensity(
     let donorMemberIndex = -1
     let donorDistance = Infinity
     result.forEach((idx, i) => {
+      if (protectedMemberIndexes?.has(i)) return
       if ((countAt.get(idx) ?? 0) <= 1) return
       const donorPos = orderedCandidates.indexOf(idx)
       const distance = donorPos === -1 ? Infinity : Math.abs(donorPos - candidatePos)
@@ -946,39 +951,45 @@ const NARRATIVE_BLOCK_TYPES = new Set<NotionBlock["type"]>([
 ])
 
 // 첨부 사진의 캡션 매칭 정확도를 높이기 위해, 노션 원본 문서에서 그 사진 "바로 옆"에
-// 저자가 실제로 쓴 텍스트(직전 서술 블록 + 저자 캡션)를 앵커로 재구성한다. 저자가 사진
-// 바로 앞뒤에 쓴 문장은 "사시미", "계란찜", "샐러드"처럼 LLM이 재작성한 문단에서도 거의
-// 그대로 재사용되는 일상 단어일 확률이 높아, 비전으로 새로 생성한 캡션 키워드만 쓸 때보다
-// keywordOverlapScore 적중률이 크게 올라간다(실측 확인된 사고: "사시미 5점" 문단에 엉뚱한
-// 디저트 사진이 붙는 문제의 근본 원인이 이 신호의 미활용이었다).
-// attachment.url은 blocksToAttachments(notion.ts)가 block.imageUrl을 그대로 옮긴 값이라
-// 같은 mapPageToPost 호출 안에서는 문자열 그대로 매칭된다. 본문에 없는 사진("Image" 속성
-// 첨부 등)은 맵에 없어 앵커 ""로 안전하게 저하된다(기존 비전 캡션만 쓰는 수준 유지).
-function buildImageAnchorMap(blocks: NotionBlock[]): Map<string, string> {
-  const map = new Map<string, string>()
-  const pending: string[] = []
-  let lastImageUrl: string | null = null
+// 저자가 실제로 쓴 텍스트를 앵커로 재구성한다. 저자가 사진 바로 앞뒤에 쓴 문장은
+// "사시미", "계란찜", "샐러드"처럼 LLM이 재작성한 문단에서도 거의 그대로 재사용되는
+// 일상 단어일 확률이 높아, 비전으로 새로 생성한 캡션 키워드만 쓸 때보다
+// keywordOverlapScore 적중률이 크게 올라간다.
+//
+// 저자는 보통 [사진][그 사진 설명] 순으로 문서를 쓴다. 그런데 예전 구현은 "직전
+// 텍스트"를 앵커로 우선 사용했다(누적 pending 배열에서 최근 텍스트를 가져오는 방식).
+// 그 결과 두 번째 사진부터는 "자기 설명"이 아니라 "직전 사진의 설명"이 앵커가 되어
+// 매칭 전체가 한 칸씩 밀리는 사고로 이어졌다(실측 확인: [IMG_A][TEXT_A][IMG_B][TEXT_B]
+// 구조에서 IMG_B의 앵커가 TEXT_B가 아니라 TEXT_A가 됨). 이를 바로잡기 위해, 사진과
+// 사진 "사이" 구간(segment)을 먼저 전부 모은 뒤, 각 사진의 앵커로 그 사진 "바로 다음"
+// segment(직후 텍스트, 저자 서술 순서와 일치)를 최우선으로 쓰고, 다음 segment가
+// 비어 있을 때만(예: 사진이 연달아 붙어 사이에 텍스트가 없는 경우) 그 앞 segment로
+// 보조한다.
+export function buildImageAnchorMap(blocks: NotionBlock[]): Map<string, string> {
+  const captionByUrl = new Map<string, string>()
+  const imageUrls: string[] = []
+  // segments[k]는 k번째 이미지 "이전"이자 (k-1)번째 이미지 "이후"에 오는 서술 텍스트다.
+  // segments[imageUrls.length]는 마지막 이미지 이후의 텍스트가 된다.
+  const segments: string[] = [""]
 
   for (const block of blocks) {
     if (block.type === "image" && block.imageUrl) {
-      const anchor = [block.content, pending.at(-1), pending.at(-2)]
-        .filter((v): v is string => Boolean(v && v.trim()))
-        .join(", ")
-      map.set(block.imageUrl, anchor)
-      lastImageUrl = block.imageUrl
+      captionByUrl.set(block.imageUrl, block.content ?? "")
+      imageUrls.push(block.imageUrl)
+      segments.push("")
     } else if (NARRATIVE_BLOCK_TYPES.has(block.type) && block.content) {
-      // 사진 바로 다음에 오는 짧은 문단은 그 사진에 대한 저자의 캡션형 코멘트일 확률이
-      // 높으므로(예: 사진 다음 줄에 "사시미 5점이 나왔다"), 앵커가 아직 짧으면 덧붙인다.
-      const prevAnchor = lastImageUrl ? map.get(lastImageUrl) : undefined
-      if (lastImageUrl && prevAnchor !== undefined && prevAnchor.length < 40) {
-        map.set(lastImageUrl, prevAnchor ? `${prevAnchor}, ${block.content}` : block.content)
-      }
-      pending.push(block.content)
-      lastImageUrl = null
-    } else {
-      lastImageUrl = null
+      const lastIdx = segments.length - 1
+      segments[lastIdx] = segments[lastIdx] ? `${segments[lastIdx]}, ${block.content}` : block.content
     }
   }
+
+  const map = new Map<string, string>()
+  imageUrls.forEach((url, i) => {
+    const ownCaption = captionByUrl.get(url) ?? ""
+    const nextText = segments[i + 1] ?? ""
+    const prevText = nextText ? "" : segments[i] ?? ""
+    map.set(url, [ownCaption, nextText, prevText].filter(Boolean).join(", "))
+  })
 
   return map
 }
@@ -1220,18 +1231,14 @@ async function insertImages(
   // 붙는" 사고의 원인이었다. 메뉴판 사진이 이미 문단을 썼으므로, 후보 목록에서도 그
   // 문단을 미리 제외한다(리드 사진은 별도 문단으로 삽입되어 애초에 candidates에 없다).
   //
-  // "모든 문단마다 억지로 사진을 끼워넣지 말고, 도입부/마무리는 건너뛰고 중반부에
-  // 1~3줄 간격으로, 전체요리/메인요리/디저트처럼 비슷한 사진은 묶어서 배치해달라"는
-  // 요청에 따라 두 가지를 적용한다: (1) 후보를 도입부/마무리를 잘라낸 중반부로 좁히고
-  // (trimHeadAndTail), (2) 캡션 키워드가 겹치는 사진끼리 그룹으로 묶어(groupSimilarImages)
-  // 그룹 단위로 문단에 배치한다 — 그룹 수가 원래 사진 수보다 적어지므로 문단 사이에
-  // 자연스럽게 사진 없는 여백이 생긴다. 매칭이 실패해도(캡션 없음, 겹치는 키워드 없음
-  // 등) 첨부 사진은 반드시 결과에 포함해야 하므로(전부 포함 불변식), 아직 사진이 없는
-  // 후보 문단을 우선 고르는 picker를 폴백으로 쓴다.
-  // 노션 원본 문서에서 각 첨부 사진 바로 옆에 저자가 실제로 쓴 텍스트를 앵커로
-  // 재구성한다(위 buildImageAnchorMap 설명 참고). 매칭용 캡션에만 결합해 적중률을
-  // 높이고, 그룹핑(groupSimilarImages)은 시각적 유사성 신호를 유지하기 위해 비전
-  // 캡션만 그대로 쓴다.
+  // "순서 상관없이 내용이 맞는 문단에 매칭해달라"는 요청에 따라, 사진을 그룹으로 묶어
+  // 배치하던 방식(비슷한 사진 전원이 한 문단에 몰림 — 실측 확인: 초밥 사진 8장이 한
+  // 문단에 쌓인 사고)을 폐지하고 사진 개별 단위로 내용 매칭만 수행한다(아래
+  // nonDessertEntries 처리 참고). 매칭이 실패해도(캡션 없음, 겹치는 키워드 없음 등)
+  // 첨부 사진은 반드시 결과에 포함해야 하므로(전부 포함 불변식), 아직 사진이 없는
+  // 후보 문단을 우선 고르는 picker를 최종 폴백으로 쓴다.
+  // 노션 원본 문서에서 각 첨부 사진 바로 다음에 저자가 실제로 쓴 텍스트를 앵커로
+  // 재구성한다(위 buildImageAnchorMap 설명 참고). 매칭용 캡션에만 결합해 적중률을 높인다.
   const anchorMap = buildImageAnchorMap(post.blocks ?? [])
 
   const matchableEntries = attachments
@@ -1288,6 +1295,12 @@ async function insertImages(
     })
   }
 
+  // 한 문단에 사진이 몰릴 수 있는 최대 장수. "순서 상관없이 내용 맞는 문단에 매칭해달라"는
+  // 요청에 따라 그룹 단위 배치(비슷한 사진 전원을 한 문단에 배정)를 폐지했지만, 완전히
+  // 무제한으로 풀면 캡션이 서로 비슷한 사진끼리(예: 초밥 여러 장) 여전히 한 문단에 쏠릴 수
+  // 있어(실측 확인: 초밥 사진 8장이 한 문단에 쌓인 사고) 상한을 둔다.
+  const MAX_IMAGES_PER_PARAGRAPH = 2
+
   if (nonDessertEntries.length > 0) {
     const basePool = candidates.filter(
       (index) =>
@@ -1295,115 +1308,122 @@ async function insertImages(
         (earliestDessertCandidateIndex === undefined || index < earliestDessertCandidateIndex)
     )
     const middleCandidates = trimHeadAndTail(basePool)
-    // 매칭(LLM/결정론적 monotonic) 단계는 trimHeadAndTail이 아니라 basePool(전체 후보)을
-    // 써야 한다 — trimHeadAndTail은 "빈 문단에 사진을 억지로 끼워넣지 않기 위한 간격
-    // 채우기용" 중반부 제한인데, 잡담(ATMOSPHERE_COMMENT_PATTERN)이 이미 candidates에서
-    // 걸러진 뒤라 남은 후보의 맨 앞은 대개 이미 코스의 첫 음식(전채) 문단이다. 여기에
-    // trimHeadAndTail의 퍼센트 트리밍을 또 적용하면 그 문단이 매칭 후보에서 통째로
-    // 빠져, 실제로는 캡션과 정확히 겹치는 사진(예: "계란찜"/"샐러드")이 매칭 대상에서
-    // 사라지고 한두 문단 뒤(예: 사시미 소개 문단)로 밀려 붙는 사고로 이어진다(실측 확인:
-    // 샐러드/계란찜 사진이 사시미 문단에, 참치뱃살 사진이 엉뚱한 문단에 붙음). 간격
-    // 채우기(middlePicker)와 밀도 재분배(redistributeForDensity)는 이 "중반부만" 제한을
-    // 그대로 유지한다 — 그쪽은 애초에 매칭이 실패한 사진을 고르게 흩뿌리는 용도라 도입부/
-    // 마무리를 피하는 게 여전히 맞다.
+    // 매칭 단계는 trimHeadAndTail이 아니라 basePool(전체 후보)을 써야 한다 —
+    // trimHeadAndTail은 "빈 문단에 사진을 억지로 끼워넣지 않기 위한 간격 채우기용" 중반부
+    // 제한인데, 잡담(ATMOSPHERE_COMMENT_PATTERN)이 이미 candidates에서 걸러진 뒤라 남은
+    // 후보의 맨 앞은 대개 이미 코스의 첫 음식(전채) 문단이다. 여기에 trimHeadAndTail의
+    // 퍼센트 트리밍을 또 적용하면 그 문단이 매칭 후보에서 통째로 빠져, 실제로는 캡션과
+    // 정확히 겹치는 사진(예: "계란찜"/"샐러드")이 매칭 대상에서 사라지고 한두 문단 뒤로
+    // 밀려 붙는 사고로 이어진다(실측 확인). 간격 채우기(middlePicker)와 밀도 재분배
+    // (redistributeForDensity)는 이 "중반부만" 제한을 그대로 유지한다 — 그쪽은 애초에
+    // 매칭이 실패한 사진을 고르게 흩뿌리는 용도라 도입부/마무리를 피하는 게 여전히 맞다.
     const candidateParagraphs = basePool.map((index) => ({ index, text: paragraphs[index] }))
 
-    const groupCaptions = groupSimilarImages(nonDessertEntries.map(({ analysis }) => analysis.caption)).map(
-      (group) => ({
-        members: group,
-        // 매칭 점수 계산에만 앵커(저자가 실제로 쓴 인접 텍스트)를 비전 캡션에 덧붙인다 —
-        // LLM이 재작성한 문단은 저자의 원본 단어(예: "사시미", "계란찜")를 그대로 재사용할
-        // 확률이 높아, 새로 생성한 비전 캡션 키워드만 쓸 때보다 적중률이 크게 오른다.
-        caption: group
-          .map((memberIndex) => {
-            const entry = nonDessertEntries[memberIndex]
-            return [entry.analysis.caption, entry.anchor].filter(Boolean).join(", ")
-          })
-          .join(", "),
-        // 그룹 대표 코스단계: 같은 그룹은 캡션 키워드가 겹쳐 묶인 것이라 대개 같은
-        // 코스이므로, 첫 멤버의 분류를 그룹 전체 대표값으로 쓴다.
-        courseStage: nonDessertEntries[group[0]].analysis.courseStage,
-      })
-    )
+    // "순서 상관없이 내용이 맞는 문단에 매칭해달라"는 요청에 따라, 그룹/코스순서 기반
+    // 배치를 폐지하고 사진 개별 단위로 내용(비전 캡션 + 저자 원문 앵커) 매칭만 수행한다.
+    // 매칭 점수 계산에만 앵커(저자가 사진 바로 다음에 실제로 쓴 텍스트)를 비전 캡션에
+    // 덧붙인다 — LLM이 재작성한 문단은 저자의 원본 단어(예: "사시미", "계란찜")를 그대로
+    // 재사용할 확률이 높아, 새로 생성한 비전 캡션 키워드만 쓸 때보다 적중률이 크게 오른다.
+    const nonDessertImages = nonDessertEntries.map(({ analysis, anchor }) => ({
+      caption: [analysis.caption, anchor].filter(Boolean).join(", "),
+      courseStage: analysis.courseStage,
+    }))
 
-    // 1차: 본문을 생성한 LLM에게 문단 목록 + 사진 캡션을 함께 보여주고 의미 기반
-    // 매칭을 요청한다(실측 확인된 사고: 순수 키워드 겹침만으로는 "샐러드"/"계란찜"
-    // 같은 캡션이 표현 차이로 본문과 안 겹쳐 위치 폴백으로 흩어짐). 응답이 없거나,
-    // 일부만 배정됐거나, 코스 순서(전채→회→초밥→요리)를 어기면 전부 버리고 아래
-    // 결정론적 폴백만 신뢰한다 — 부분적으로만 신뢰하면 순서 보장이 깨질 수 있다.
-    let groupMatchedIndexes: (number | null)[] | null = null
+    // 문단별 배정 수를 하나의 카운터로 통합 관리해, 어느 단계(LLM/키워드 폴백/형제 합류)
+    // 에서 배정하든 MAX_IMAGES_PER_PARAGRAPH를 절대 넘지 않게 한다.
+    const countAt = new Map<number, number>()
+    const hasRoom = (paragraphIndex: number) => (countAt.get(paragraphIndex) ?? 0) < MAX_IMAGES_PER_PARAGRAPH
+    const matchedIndexes: (number | null)[] = nonDessertEntries.map(() => null)
+    const assign = (memberIndex: number, paragraphIndex: number) => {
+      matchedIndexes[memberIndex] = paragraphIndex
+      countAt.set(paragraphIndex, (countAt.get(paragraphIndex) ?? 0) + 1)
+    }
+
+    // 1차: 본문을 생성한 LLM에게 문단 목록 + 사진 캡션을 함께 보여주고 의미 기반 매칭을
+    // 요청한다(실측 확인된 사고: 순수 키워드 겹침만으로는 "샐러드"/"계란찜" 같은 캡션이
+    // 표현 차이로 본문과 안 겹쳐 위치 폴백으로 흩어짐). 순서는 더 이상 검증하지 않는다
+    // (사용자 요청: 순서 무관 내용 매칭) — 배정된 항목은 그대로 신뢰하되, 한 문단에
+    // MAX_IMAGES_PER_PARAGRAPH를 넘겨 배정된 초과분만 무효화해 아래 폴백에 넘긴다.
     try {
-      const llmResult = await matchImagesToParagraphsViaLlm(
-        apiKey,
-        groupCaptions.map(({ caption, courseStage }) => ({ caption, courseStage })),
-        candidateParagraphs
-      )
-      if (llmResult && llmResult.every((v) => v !== null) && respectsCourseOrder(groupCaptions, llmResult)) {
-        groupMatchedIndexes = llmResult
-      }
+      const llmResult = await matchImagesToParagraphsViaLlm(apiKey, nonDessertImages, candidateParagraphs)
+      llmResult?.forEach((paragraphIndex, memberIndex) => {
+        if (paragraphIndex !== null && hasRoom(paragraphIndex)) assign(memberIndex, paragraphIndex)
+      })
     } catch (error) {
       console.warn("[llm] 이미지-문단 LLM 매칭 실패 - 결정론적 폴백 사용", error)
     }
 
-    // 2차(폴백): LLM 매칭이 없거나 신뢰할 수 없으면, courseStage 순서를 강제하는
-    // 결정론적 매칭(키워드 겹침 + 순서 보존)으로 채운다(위 imageMatching.ts의
-    // matchImagesMonotonicByStage 설명 참고).
-    if (!groupMatchedIndexes) {
-      groupMatchedIndexes = matchImagesMonotonicByStage(
-        groupCaptions.map(({ caption, courseStage }) => ({ caption, courseStage })),
-        candidateParagraphs
-      )
+    // 2차(폴백): LLM이 배정하지 못한(또는 상한 초과로 무효화된) 사진만, 순서 제약 없는
+    // 키워드 겹침 매칭(matchImagesToParagraphs)으로 채운다. LLM이 아예 실패한 경우(가장
+    // 흔한 경로 — 모델 미지원/할당량 등)에는 비슷한 사진 여러 장이 온전히 상한(2장)까지
+    // 같은 문단에 묶여야 하므로, 이 호출 자체에는 상한을 그대로 넘겨 전달한다 — 다만
+    // 이 함수는 자체 카운터로 계산하므로, 실제 반영은 위 통합 countAt/hasRoom으로 다시
+    // 한번 검증해 LLM이 이미 채워둔 여유까지 함께 지킨다.
+    {
+      const unmatchedMemberIndexes = matchedIndexes
+        .map((v, i) => (v === null ? i : -1))
+        .filter((i) => i !== -1)
+      if (unmatchedMemberIndexes.length > 0) {
+        const fallbackResult = matchImagesToParagraphs(
+          unmatchedMemberIndexes.map((i) => nonDessertImages[i]),
+          candidateParagraphs,
+          MAX_IMAGES_PER_PARAGRAPH
+        )
+        fallbackResult.forEach((paragraphIndex, k) => {
+          if (paragraphIndex !== null && hasRoom(paragraphIndex)) assign(unmatchedMemberIndexes[k], paragraphIndex)
+        })
+      }
     }
 
-    const middlePicker = createSpacedGapPicker(
-      middleCandidates.length > 0 ? middleCandidates : candidates
-    )
-    // 위 두 매칭 함수 모두 candidateParagraphs 안에서 자체적으로 겹치지 않게 보장하지만,
-    // middlePicker는 별도의 사용량 카운터를 쓰기 때문에 실제 매칭으로 이미 배정된 문단을
-    // 모른다. 이 상태로 매칭 실패한 그룹의 폴백을 middlePicker.pick()에 맡기면, 이미
-    // 매칭으로 사진이 붙은 문단을 "안 쓴 문단"으로 오인해 그 위에 또 쌓아버려 한 문단에
-    // 여러 장이 몰리고 정작 다른 문단은 계속 비어있는 사고가 실측 확인됐다. 매칭이 이미
-    // 정한 문단을 먼저 사용 처리해두면, 폴백 픽은 자연히 아직 안 쓰인 다른 문단으로 흩어진다.
-    const decidedParagraphOf: (number | undefined)[] = groupMatchedIndexes.map((v) => v ?? undefined)
-    decidedParagraphOf.forEach((paragraphIndex) => {
-      if (paragraphIndex !== undefined) middlePicker.markUsed(paragraphIndex)
-    })
-
-    groupCaptions.forEach((group, g) => {
-      if (decidedParagraphOf[g] !== undefined) return
-
-      // 그룹 상한(MAX_SIMILAR_GROUP_SIZE) 때문에 같은 종류의 사진인데도 별도 그룹으로
-      // 남아 문단 매칭에도 실패한 경우, 완전히 무관한 위치로 흩어지기 전에 이미 자리
-      // 잡은 다른 그룹 중 캡션 키워드가 겹치는(=같은 종류의 사진) "형제" 그룹이 있으면
-      // 그 문단에 합류시킨다. 실측 확인된 사고: 초밥 사진이 4장인데 3장만 그룹으로
-      // 묶이고 남은 1장이 "매장 내부" 소개 문단처럼 전혀 무관한 위치에 떨어졌다.
-      const siblingIndex = decidedParagraphOf.findIndex(
-        (target, otherG) =>
-          target !== undefined &&
-          otherG !== g &&
-          captionsShareKeyword(group.caption, groupCaptions[otherG].caption)
+    // 2.5차(형제 합류): 그래도 남은 사진은, 이미 배정된 사진 중 캡션 키워드가 겹치는
+    // (=같은 종류의 사진) "형제"가 있으면 그 문단에 합류시킨다(상한 내에서만). 이 단계
+    // 없이 곧바로 3차 위치 기반 폴백에 넘기면, 캡션이 전혀 안 겹치는 잡담 문단(예: "매장
+    // 내부")에 떨어질 위험이 있다(실측 확인: 카테고리 상한을 넘긴 초밥 사진이 무관한
+    // 문단에 배치된 사고). 그룹 전체를 무제한으로 몰아넣던 예전 방식과 달리 이번엔
+    // hasRoom으로 상한을 지키므로, 사진 여러 장이 한 문단에 무한정 쌓이는 사고는
+    // 재발하지 않는다.
+    matchedIndexes.forEach((paragraphIndex, memberIndex) => {
+      if (paragraphIndex !== null) return
+      const myCaption = nonDessertImages[memberIndex].caption
+      const siblingParagraph = matchedIndexes.find(
+        (v, i) =>
+          v !== null &&
+          i !== memberIndex &&
+          hasRoom(v) &&
+          captionsShareKeyword(myCaption, nonDessertImages[i].caption)
       )
-      const paragraphIndex =
-        siblingIndex !== -1 ? decidedParagraphOf[siblingIndex]! : middlePicker.pick()
-      decidedParagraphOf[g] = paragraphIndex
-      middlePicker.markUsed(paragraphIndex)
+      if (siblingParagraph !== undefined && siblingParagraph !== null) assign(memberIndex, siblingParagraph)
     })
 
-    // 그룹 단위 배정을 멤버(사진) 단위 배열로 펼친 뒤, 문단 사이 공백이 너무 길어지는
-    // 구간이 있으면 사진이 몰린 문단에서 빌려와 재배치한다(위 redistributeForDensity 참고).
+    // 3차(최종 폴백): 그래도 배정 못 한(캡션/앵커가 전혀 안 겹친) 사진은 위치 기반으로
+    // 아직 비어있는 문단에 고르게 흩뿌린다. 이 픽만 redistributeForDensity의 재배치
+    // 대상이 된다 — 내용 매칭(1~2.5차)으로 확정된 사진은 공백 메우기 때문에 다시
+    // 옮겨지지 않는다(아래 contentMatchedMemberIndexes 참고, "정확히 매칭된 사진이
+    // 재배치로 다시 틀어지는" 역효과를 막기 위함).
+    const middlePicker = createSpacedGapPicker(middleCandidates.length > 0 ? middleCandidates : candidates)
+    matchedIndexes.forEach((paragraphIndex) => {
+      if (paragraphIndex !== null) middlePicker.markUsed(paragraphIndex)
+    })
+
+    const contentMatchedMemberIndexes = new Set<number>()
     const memberParagraphIndex = new Array<number>(nonDessertEntries.length)
-    groupCaptions.forEach((group, g) => {
-      const paragraphIndex = decidedParagraphOf[g]!
-      group.members.forEach((memberIndex) => {
+    matchedIndexes.forEach((paragraphIndex, memberIndex) => {
+      if (paragraphIndex !== null) {
         memberParagraphIndex[memberIndex] = paragraphIndex
-      })
+        contentMatchedMemberIndexes.add(memberIndex)
+      } else {
+        const picked = middlePicker.pick()
+        memberParagraphIndex[memberIndex] = picked
+        middlePicker.markUsed(picked)
+      }
     })
 
     const MAX_CONSECUTIVE_GAP = 2
     const balancedParagraphIndex = redistributeForDensity(
       memberParagraphIndex,
       middleCandidates.length > 0 ? middleCandidates : candidates,
-      MAX_CONSECUTIVE_GAP
+      MAX_CONSECUTIVE_GAP,
+      contentMatchedMemberIndexes
     )
 
     balancedParagraphIndex.forEach((paragraphIndex, memberIndex) => {
