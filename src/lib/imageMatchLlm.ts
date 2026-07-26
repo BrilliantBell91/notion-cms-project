@@ -171,6 +171,46 @@ export async function matchImagesToParagraphsViaLlm(
   )
 }
 
+function buildExtractRequestedImagePrompt(instructions: string): string {
+  return `아래는 블로그 글 작성 시 사용자가 남긴 특별 요구사항입니다.
+
+요구사항: "${instructions}"
+
+이 요구사항이 "본문에 없는 새로운 이미지를 추가/생성해달라"는 내용을 포함하는지 판단하세요.
+- 포함한다면, 그 이미지 장면을 이미지 생성 AI에게 그대로 전달할 수 있도록 다른 설명 없이 한 문장으로 간결하게 묘사해서 출력하세요.
+- 포함하지 않는다면(문체, 내용 강조, 기존 사진의 배치·순서 등 다른 종류의 요청이면) 정확히 "NONE"이라고만 답하세요.`
+}
+
+/**
+ * post.aiInstructions(Notion "AI Requirements" 속성)가 "본문에 없는 새 이미지를
+ * 추가해달라"는 요청을 포함하는지 판단하고, 포함하면 이미지 생성용 장면 묘사를
+ * 반환한다. 그런 요청이 없거나(문체/배치 등 다른 종류) 판별 자체가 실패하면 null을
+ * 반환해 호출부가 기존 파이프라인을 그대로 유지하도록 한다.
+ */
+export async function extractRequestedImageBrief(
+  apiKey: string,
+  instructions: string
+): Promise<string | null> {
+  const trimmed = instructions.trim()
+  if (!trimmed) return null
+
+  const prompt = buildExtractRequestedImagePrompt(trimmed)
+  let responseText: string | null = null
+  try {
+    responseText = await callMatchModel(apiKey, prompt)
+  } catch (error) {
+    console.warn("[imageMatchLlm] 요청 이미지 추출 호출 실패", error)
+  }
+  if (!responseText) {
+    responseText = await generateGroqText("", prompt)
+  }
+  if (!responseText) return null
+
+  const cleaned = responseText.trim()
+  if (!cleaned || /^NONE\b/i.test(cleaned)) return null
+  return cleaned.slice(0, 200)
+}
+
 // LLM 응답이 실제로 코스 순서를 지켰는지 검증한다. courseStage가 있는(UNKNOWN이 아닌)
 // 사진만 대상으로, 단계별로 배정된 문단 인덱스 구간이 코스 순서와 함께 겹치지 않고
 // 증가하는지 확인한다 — 어기면(예: 초밥이 사시미보다 앞에 배정) 호출부가 이 응답

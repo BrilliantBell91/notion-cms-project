@@ -209,6 +209,31 @@ describe("llm", () => {
       expect(callArgs.contents).toContain("디저트 사진을 가장 먼저 언급해줘")
     })
 
+    it("aiInstructions가 새 이미지 추가를 요청하면 AI로 생성해 본문에 삽입한다 (allowAiFallback=false 카테고리에서도 반영)", async () => {
+      process.env.LLM_API_KEY = "test-key"
+      generateContentMock
+        .mockResolvedValueOnce({
+          text: "안녕하세요.\n\n용돈을 받아서 정말 기뻤던 하루였습니다 아이가 활짝 웃었어요.\n\n마무리 인사.",
+        })
+        .mockResolvedValueOnce({ text: "엄마가 아이 지갑에 용돈을 넣어주는 모습" }) // extractRequestedImageBrief
+        .mockResolvedValueOnce({
+          candidates: [
+            { content: { parts: [{ inlineData: { data: "REQIMG", mimeType: "image/png" } }] } },
+          ],
+        }) // generateIllustrativeImage
+
+      // category 기본값(맛집)은 allowAiFallback=false — 그래도 명시적 요청 이미지는 반영돼야 한다.
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        aiInstructions: "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘",
+      })
+
+      expect(result).toContain("data:image/png;base64,REQIMG")
+      expect(generateContentMock.mock.calls[1][0].contents).toContain(
+        "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘"
+      )
+    })
+
     it("링크 첨부는 마커로 사용자 메시지에 들어가지만, 사진 첨부는 URL 마커 없이 캡션 힌트만 들어간다", async () => {
       process.env.LLM_API_KEY = "test-key"
       generateContentMock.mockResolvedValueOnce({ text: "생성된 초안 내용" })

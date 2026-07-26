@@ -35,7 +35,7 @@ const COURSE_STAGE_SASHIMI = 1
 const COURSE_STAGE_SUSHI = 2
 const COURSE_STAGE_HOT_DISH = 3
 export const COURSE_STAGE_DESSERT = 4
-const COURSE_STAGE_UNKNOWN = -1
+export const COURSE_STAGE_UNKNOWN = -1
 
 // 비전 모델이 답한 단계명(한국어 단어)을 숫자 순서로 변환한다. 지시한 6개 단어 중
 // 하나가 아니거나 필드 자체가 없으면(구버전 4필드 응답 등) UNKNOWN으로 안전 폴백해,

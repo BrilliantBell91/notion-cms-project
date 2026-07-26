@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { matchImagesToParagraphsViaLlm, respectsCourseOrder } from "./imageMatchLlm"
+import {
+  matchImagesToParagraphsViaLlm,
+  respectsCourseOrder,
+  extractRequestedImageBrief,
+} from "./imageMatchLlm"
 
 const generateContentMock = vi.fn()
 const { generateGroqTextMock } = vi.hoisted(() => ({
@@ -129,6 +133,46 @@ describe("imageMatchLlm", () => {
       const prompt = generateContentMock.mock.calls[0][0].contents
       expect(prompt).toContain("사용자 지정 배치 요구사항")
       expect(prompt).toContain("사시미 사진을 샐러드보다 먼저 배치해줘")
+    })
+  })
+
+  describe("extractRequestedImageBrief", () => {
+    it("새 이미지 추가 요청이면 장면 묘사를 반환한다", async () => {
+      generateContentMock.mockResolvedValueOnce({
+        text: "엄마가 아이 지갑에 용돈을 넣어주는 모습",
+      })
+
+      const result = await extractRequestedImageBrief(
+        "test-key",
+        "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘"
+      )
+
+      expect(result).toBe("엄마가 아이 지갑에 용돈을 넣어주는 모습")
+    })
+
+    it("이미지 추가와 무관한 지시면 NONE 응답을 null로 변환한다", async () => {
+      generateContentMock.mockResolvedValueOnce({ text: "NONE" })
+
+      const result = await extractRequestedImageBrief("test-key", "어투를 더 발랄하게 해줘")
+
+      expect(result).toBeNull()
+    })
+
+    it("빈 문자열이면 호출 없이 null을 반환한다", async () => {
+      const result = await extractRequestedImageBrief("test-key", "   ")
+
+      expect(result).toBeNull()
+      expect(generateContentMock).not.toHaveBeenCalled()
+    })
+
+    it("모델 호출 자체가 실패하고 Groq도 실패하면 null을 반환한다", async () => {
+      const { ApiError } = await import("@google/genai")
+      generateContentMock.mockRejectedValue(new ApiError({ message: "not found", status: 404 }))
+
+      const result = await extractRequestedImageBrief("test-key", "이미지 추가해줘")
+
+      expect(result).toBeNull()
+      expect(generateGroqTextMock).toHaveBeenCalled()
     })
   })
 

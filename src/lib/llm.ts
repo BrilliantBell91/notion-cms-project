@@ -12,8 +12,9 @@ import {
   captionsShareKeyword,
   DESSERT_CAPTION_PATTERN,
   COURSE_STAGE_DESSERT,
+  COURSE_STAGE_UNKNOWN,
 } from "./imageMatching"
-import { matchImagesToParagraphsViaLlm } from "./imageMatchLlm"
+import { matchImagesToParagraphsViaLlm, extractRequestedImageBrief } from "./imageMatchLlm"
 import { searchNaverPlace } from "./naverLocalSearch"
 import { extractNaverPlaceId, fetchNaverPlaceDetail, fetchNaverPlacePhotos } from "./naverPlaceDetail"
 import { inferFacilityFromReviews } from "./naverReviewSearch"
@@ -1060,6 +1061,31 @@ async function insertImages(
           attachments.map((a) => ({ url: a.url, existingLabel: a.label }))
         )
       : []
+
+  // STEP 1.5: AI Requirements(post.aiInstructions)가 본문에 없는 새 이미지 추가를
+  // 요청하면, 그 내용으로 삽화를 생성해 실제 첨부 사진과 동일하게 취급한다 — 뒤이은
+  // 모든 배치 로직(대표/메뉴판/매장내부 판별, 내용 기반 매칭 등)을 그대로 재사용하기
+  // 위함이다. attachments/analyses에 먼저 합류시키면 아래 shortfall 계산(targetCount
+  // - attachments.length)이 이 사진을 자동으로 반영하므로, 이미 첨부 사진 수가
+  // 카테고리 목표치를 채운 글이어도 요청한 이미지만큼 슬롯이 추가로 늘어난다 — 사용자가
+  // 그 글 하나에 한해 명시적으로 요청한 것이므로 카테고리의 부족분 자동 채움 정책(allowAiFallback)과
+  // 무관하게 항상 포함한다.
+  if (post.aiInstructions) {
+    const requestedBrief = await extractRequestedImageBrief(apiKey, post.aiInstructions)
+    if (requestedBrief) {
+      const requestedUrl = await generateVerifiedAiImage(apiKey, requestedBrief, "summary")
+      if (requestedUrl) {
+        attachments.push({ kind: "image", url: requestedUrl, label: requestedBrief })
+        analyses.push({
+          caption: requestedBrief,
+          isExterior: false,
+          isMenu: false,
+          isInterior: false,
+          courseStage: COURSE_STAGE_UNKNOWN,
+        })
+      }
+    }
+  }
 
   const leadFromAttachmentIndex = analyses.findIndex((a) => a.isExterior)
   const leadFromAttachment =
