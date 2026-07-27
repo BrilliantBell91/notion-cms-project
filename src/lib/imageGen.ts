@@ -36,7 +36,10 @@ function buildPersonInstruction(allowIllustratedPeople: boolean): string {
 // 비는 것은 막는다. Gemini 결제가 연동되면 자동으로 다시 Gemini 결과를 우선 사용한다.
 const POLLINATIONS_BASE_URL = "https://image.pollinations.ai/prompt"
 const POLLINATIONS_MODEL = "flux"
-const POLLINATIONS_TIMEOUT_MS = 20_000
+// 프로덕션 로그에서 20초 제한에 걸려 AbortError로 유실되는 Pollinations 호출이 실측
+// 확인됐다(카드뉴스 스타일 등 복잡한 요청일수록 생성이 오래 걸리는 것으로 보임). 호출부
+// (API 라우트)의 maxDuration이 300초라 여유가 충분하므로 35초로 늘려 유실을 줄인다.
+const POLLINATIONS_TIMEOUT_MS = 35_000
 
 async function generateImageWithPollinations(
   description: string,
