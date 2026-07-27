@@ -82,11 +82,11 @@ describe("imageGen", () => {
       vi.useRealTimers()
     })
 
-    it("Gemini가 재시도 후에도 계속 실패하면 Pollinations로 폴백한다", async () => {
+    it("Gemini가 일반 429(할당량 소진)로 재시도 후에도 계속 실패하면 Pollinations로 폴백한다", async () => {
       vi.useFakeTimers()
       const { ApiError } = await import("@google/genai")
       generateContentMock.mockRejectedValue(
-        new ApiError({ message: "quota exceeded (limit: 0)", status: 429 })
+        new ApiError({ message: "quota exceeded", status: 429 })
       )
       fetchMock.mockResolvedValueOnce({
         ok: true,
@@ -101,6 +101,29 @@ describe("imageGen", () => {
       expect(generateContentMock).toHaveBeenCalledTimes(4)
       expect(result).toMatch(/^https:\/\/image\.pollinations\.ai\/prompt\//)
       vi.useRealTimers()
+    })
+
+    it('Gemini가 "limit: 0"(영구 차단)이면 재시도 없이 즉시 Pollinations로 폴백한다', async () => {
+      const { ApiError } = await import("@google/genai")
+      generateContentMock.mockRejectedValue(
+        new ApiError({
+          message:
+            "Quota exceeded for metric: ..., limit: 0, model: gemini-2.5-flash-preview-image",
+          status: 429,
+        })
+      )
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => "image/jpeg" },
+      })
+
+      const result = await generateAiImage("test-key", "설명", "photo")
+
+      // 재시도 없이 1회만 시도하고 바로 Pollinations로 넘어간다 — 실측 확인: 이 에러를
+      // 일반 429처럼 재시도하면 요청 1건이 97초까지 걸리고, 그 지연 동안 같은 요청의
+      // 다른 Gemini 호출까지 분당 호출 제한에 걸려 연쇄 실패하는 사고로 이어졌다.
+      expect(generateContentMock).toHaveBeenCalledTimes(1)
+      expect(result).toMatch(/^https:\/\/image\.pollinations\.ai\/prompt\//)
     })
 
     it("재시도 대상이 아닌 예외(일반 네트워크 에러 등)는 Gemini를 즉시 포기하고(재시도 없음) Pollinations로 폴백한다", async () => {
