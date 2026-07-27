@@ -17,7 +17,7 @@ import {
 import { matchImagesToParagraphsViaLlm, extractRequestedImageBrief } from "./imageMatchLlm"
 import { searchNaverPlace } from "./naverLocalSearch"
 import { extractNaverPlaceId, fetchNaverPlaceDetail, fetchNaverPlacePhotos } from "./naverPlaceDetail"
-import { inferFacilityFromReviews } from "./naverReviewSearch"
+import { inferFacilityFromReviews, inferMenuPricesFromReviews } from "./naverReviewSearch"
 import {
   findExteriorImageViaSearch,
   findMenuImageViaSearch,
@@ -307,6 +307,14 @@ async function buildVerifiedPlaceInfoText(
   if (!hasRestroomInfo && placeNameForInference) {
     const restroomNote = await inferFacilityFromReviews(apiKey, placeNameForInference, "화장실")
     if (restroomNote) lines.push(`- 화장실(리뷰 기준, 참고용): ${restroomNote}`)
+  }
+
+  // 노션 본문에 메뉴 가격이 없는 글에서도 aiInstructions로 "단품 가격 표기"를 요청할
+  // 수 있도록, 리뷰에서 확인되는 가격만 보수적으로 보완한다(위 영업시간/화장실과 동일
+  // 원칙 — 언급이 없으면 절대 지어내지 않고 생략).
+  if (placeNameForInference) {
+    const priceNote = await inferMenuPricesFromReviews(apiKey, placeNameForInference)
+    if (priceNote) lines.push(`- 메뉴 가격(리뷰 기준, 참고용):\n${priceNote}`)
   }
 
   return {
@@ -1081,30 +1089,77 @@ async function insertImages(
   // 카테고리 목표치를 채운 글이어도 요청한 이미지만큼 슬롯이 추가로 늘어난다 — 사용자가
   // 그 글 하나에 한해 명시적으로 요청한 것이므로 카테고리의 부족분 자동 채움 정책(allowAiFallback)과
   // 무관하게 항상 포함한다.
+  // 요청 카테고리(메뉴판/외관/내부)가 이미 전용 배치 슬롯을 갖고 있으므로, 검색 결과를
+  // attachments 일반 풀로 합류시키지 않고 아래 각 슬롯 해석에서 "명시적 지정값"으로
+  // 최우선 사용한다. 그렇지 않으면 첨부 사진 중 하나가 이미(때로는 잘못) 같은
+  // 카테고리로 분류돼 있을 때 findIndex가 그 기존 사진을 먼저 집어가버려, 사용자가
+  // 새로 요청한 사진이 무시되고 뒤이은 일반 캡션 매칭 풀로 새어 들어가 엉뚱한 문단에
+  // 붙는 사고가 실측 확인됐다(예: 와인 메뉴판이 이미 "메뉴판"으로 분류돼 있어, 사용자가
+  // 웹 검색으로 새로 찾아온 음식 메뉴판 사진이 "매장 내부" 문단 옆에 엉뚱하게 붙음).
+  let requestedMenuUrl: string | undefined
+  let requestedExteriorUrl: string | undefined
+  let requestedInteriorUrl: string | undefined
+
   if (post.aiInstructions) {
-    const requestedBrief = await extractRequestedImageBrief(apiKey, post.aiInstructions)
-    if (requestedBrief) {
-      // 부족분 자동 채움(기본 2회)과 달리, 초안 1건당 최대 1장만 생성되는 명시적 요청
-      // 이미지는 시도 횟수를 늘려도 API 부담이 크지 않으므로 4회까지 시도한다.
-      const requestedUrl = await generateVerifiedAiImage(apiKey, requestedBrief, "summary", true, 4)
+    const requested = await extractRequestedImageBrief(apiKey, post.aiInstructions)
+    if (requested) {
+      // "웹 검색"/"실제 사진"처럼 실사를 명시적으로 요청하고, 이미 검증된 검색
+      // 함수가 있는 카테고리(메뉴판/외관/내부)면 AI 생성 대신 그 함수를 그대로
+      // 재사용한다 — STEP 2에서 쓰는 것과 동일한 신뢰 경계(placeId 기반 검증)를 쓴다.
+      let requestedUrl: string | null = null
+      let matchedCategory: "menu" | "exterior" | "interior" | null = null
+      if (requested.mode === "search") {
+        if (requested.category === "menu") {
+          requestedUrl = await findMenuImageViaSearch(apiKey, placeName ?? post.title, placeId)
+          if (requestedUrl) matchedCategory = "menu"
+        } else if (requested.category === "exterior") {
+          requestedUrl = await findExteriorImageViaSearch(apiKey, placeName ?? post.title, placeId)
+          if (requestedUrl) matchedCategory = "exterior"
+        } else if (requested.category === "interior") {
+          requestedUrl = await findInteriorImageViaSearch(apiKey, placeName ?? post.title, placeId)
+          if (requestedUrl) matchedCategory = "interior"
+        }
+      }
+
+      // 검색으로 못 찾았거나(카테고리 미지원/검증 실패) 애초에 AI 생성을 원한 요청이면
+      // 기존처럼 AI 생성으로 폴백한다 — 빈손으로 끝나지 않도록 하는 안전망.
+      if (!requestedUrl) {
+        // 부족분 자동 채움(기본 2회)과 달리, 초안 1건당 최대 1장만 생성되는 명시적
+        // 요청 이미지는 시도 횟수를 늘려도 API 부담이 크지 않으므로 4회까지 시도한다.
+        requestedUrl = await generateVerifiedAiImage(apiKey, requested.brief, "summary", true, 4)
+      }
+
       if (requestedUrl) {
-        attachments.push({ kind: "image", url: requestedUrl, label: requestedBrief })
-        analyses.push({
-          caption: requestedBrief,
-          isExterior: false,
-          isMenu: false,
-          isInterior: false,
-          courseStage: COURSE_STAGE_UNKNOWN,
-        })
+        if (matchedCategory === "menu") requestedMenuUrl = requestedUrl
+        else if (matchedCategory === "exterior") requestedExteriorUrl = requestedUrl
+        else if (matchedCategory === "interior") requestedInteriorUrl = requestedUrl
+        else {
+          // 전용 슬롯이 없는 요청(생성 모드 또는 카테고리 불명)만 기존처럼 일반
+          // 첨부/분석 풀에 합류시켜 부족분 채움과 동일하게 취급한다(카드뉴스형 장식 이미지).
+          attachments.push({ kind: "image", url: requestedUrl, label: requested.brief })
+          analyses.push({
+            caption: requested.brief,
+            isExterior: false,
+            isMenu: false,
+            isInterior: false,
+            courseStage: COURSE_STAGE_UNKNOWN,
+          })
+        }
       }
     }
   }
 
+  // 같은 첨부 사진이 비전 분류에서 두 역할(예: 메뉴판+매장내부)로 동시에 태깅되는
+  // 경우가 실측 확인됐다. 역할 하나를 이미 차지한 사진은 다른 역할의 findIndex에서
+  // 제외해야, 그 사진이 대표/메뉴판/매장내부 슬롯 중 두 곳에 중복 삽입되지 않는다.
+  const usedAttachmentIndexes = new Set<number>()
+
   const leadFromAttachmentIndex = analyses.findIndex((a) => a.isExterior)
   const leadFromAttachment =
     leadFromAttachmentIndex >= 0 ? attachments[leadFromAttachmentIndex] : undefined
+  if (leadFromAttachmentIndex >= 0) usedAttachmentIndexes.add(leadFromAttachmentIndex)
 
-  let leadImageUrl: string | undefined = leadFromAttachment?.url
+  let leadImageUrl: string | undefined = requestedExteriorUrl ?? leadFromAttachment?.url
   let leadFromSearch = false
 
   // STEP 2: 첨부 사진이 하나 이상 있는데 그중 외관 사진이 없고, 방문 후기형 카테고리
@@ -1187,10 +1242,13 @@ async function insertImages(
   // 찾는다(placeId가 있으면 검증된 매장 사진 우선, 없으면 텍스트 검색 폴백 — 외관과
   // 동일한 신뢰도 원칙). "메뉴판 ▼" 소제목 문단을 찾을 수 있으면 그 바로 다음 후보
   // 문단에 강제 배치해 소제목과 사진이 자연스럽게 붙도록 한다.
-  const menuFromAttachmentIndex = analyses.findIndex((a) => a.isMenu)
+  const menuFromAttachmentIndex = analyses.findIndex(
+    (a, i) => a.isMenu && !usedAttachmentIndexes.has(i)
+  )
   const menuFromAttachment =
     menuFromAttachmentIndex >= 0 ? attachments[menuFromAttachmentIndex] : undefined
-  let menuImageUrl: string | undefined = menuFromAttachment?.url
+  if (menuFromAttachmentIndex >= 0) usedAttachmentIndexes.add(menuFromAttachmentIndex)
+  let menuImageUrl: string | undefined = requestedMenuUrl ?? menuFromAttachment?.url
   let menuFromSearch = false
 
   if (!menuImageUrl && !allowAiFallback && attachments.length > 0) {
@@ -1237,10 +1295,13 @@ async function insertImages(
   // 판별된 사진이 있으면 그걸 쓰고, 없으면 findInteriorImageViaSearch로 찾는다(place
   // 등록 사진이 없으면 웹 검색으로도 채운다 — 매장 내부는 외관과 달리 place에 등록된
   // 사진 자체가 부족한 경우가 흔해, 빈 자리로 남기지 않는 것을 우선한다).
-  const interiorFromAttachmentIndex = analyses.findIndex((a) => a.isInterior)
+  const interiorFromAttachmentIndex = analyses.findIndex(
+    (a, i) => a.isInterior && !usedAttachmentIndexes.has(i)
+  )
   const interiorFromAttachment =
     interiorFromAttachmentIndex >= 0 ? attachments[interiorFromAttachmentIndex] : undefined
-  let interiorImageUrl: string | undefined = interiorFromAttachment?.url
+  if (interiorFromAttachmentIndex >= 0) usedAttachmentIndexes.add(interiorFromAttachmentIndex)
+  let interiorImageUrl: string | undefined = requestedInteriorUrl ?? interiorFromAttachment?.url
   let interiorFromSearch = false
 
   if (!interiorImageUrl && !allowAiFallback && attachments.length > 0) {
@@ -1291,10 +1352,14 @@ async function insertImages(
       anchor: lookupAnchor(anchorMap, attachment.url),
     }))
     .filter(
+      // 슬롯에 실제로 쓰인 최종 URL(leadImageUrl 등) 기준으로 제외해야 한다 — aiInstructions의
+      // 명시적 검색 요청이 기존 첨부 사진의 역할을 대체한 경우(requestedMenuUrl 등),
+      // 대체된 옛 첨부 사진은 더 이상 그 슬롯에 쓰이지 않으므로 "전부 포함 불변식"에 따라
+      // 일반 매칭 풀로 남아 다른 문단에 배치돼야 한다(조용히 누락되면 안 됨).
       ({ attachment }) =>
-        attachment.url !== leadFromAttachment?.url &&
-        attachment.url !== menuFromAttachment?.url &&
-        attachment.url !== interiorFromAttachment?.url
+        attachment.url !== leadImageUrl &&
+        attachment.url !== menuImageUrl &&
+        attachment.url !== interiorImageUrl
     )
 
   // 디저트로 판별된 사진은 일반 그룹 매칭에서 미리 빼내, 후보 문단 중 뒤쪽(마무리 직전)

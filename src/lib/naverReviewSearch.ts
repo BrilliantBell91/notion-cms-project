@@ -85,3 +85,42 @@ ${snippets.map((s, i) => `${i + 1}. ${s.slice(0, 200)}`).join("\n")}
   }
   return null
 }
+
+/**
+ * 블로그 리뷰 스니펫에서 실제로 언급된 "메뉴명 + 가격" 조합만 뽑아낸다. 노션 본문에
+ * 가격 정보가 없는 글에서도 aiInstructions로 "단품 가격 표기"를 요청할 수 있게 하되,
+ * inferFacilityFromReviews와 같은 원칙(언급 없으면 절대 지어내지 않고 null)을 따른다.
+ */
+export async function inferMenuPricesFromReviews(
+  apiKey: string,
+  placeName: string
+): Promise<string | null> {
+  const snippets = await searchBlogSnippets(`${placeName} 메뉴 가격`, 5)
+  if (snippets.length === 0) return null
+
+  const prompt = `다음은 "${placeName}"에 대한 블로그 리뷰 발췌 목록입니다. 이 중 구체적인 메뉴 이름과 가격이 함께 언급된 부분이 있는지 확인해주세요.
+
+${snippets.map((s, i) => `${i + 1}. ${s.slice(0, 200)}`).join("\n")}
+
+규칙:
+- 메뉴 이름과 가격이 함께 명확히 언급된 항목만 "메뉴명 가격" 형식으로 한 줄에 하나씩, 최대 8개까지 나열하세요(예: "아메리카노 4500원").
+- 스니펫에 명시적으로 나온 숫자만 사용하고, 절대 추측하거나 지어내지 마세요.
+- 그런 언급이 전혀 없으면 정확히 "정보없음"이라고만 답하세요.`
+
+  const ai = new GoogleGenAI({ apiKey })
+  for (const model of INFER_MODEL_FALLBACK_CHAIN) {
+    try {
+      const response = await ai.models.generateContent({ model, contents: prompt })
+      const text = (response.text ?? "").trim()
+      if (!text || text.includes("정보없음")) return null
+      return text
+    } catch (error) {
+      if (!shouldTryNextModel(error)) {
+        console.warn("[naverReviewSearch] 메뉴 가격 추론 실패 - 확인 불가로 처리", error)
+        return null
+      }
+      console.warn(`[naverReviewSearch] ${model} 사용 불가(할당량 소진/미지원) — 다음 모델로 전환`, error)
+    }
+  }
+  return null
+}

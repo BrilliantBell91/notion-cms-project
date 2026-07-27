@@ -137,7 +137,49 @@ describe("imageMatchLlm", () => {
   })
 
   describe("extractRequestedImageBrief", () => {
-    it("새 이미지 추가 요청이면 장면 묘사를 반환한다", async () => {
+    it("새 이미지 추가 요청(AI 생성)이면 mode/category/brief를 반환한다", async () => {
+      generateContentMock.mockResolvedValueOnce({
+        text: "MODE: GENERATE\nCATEGORY: GENERIC\nBRIEF: 엄마가 아이 지갑에 용돈을 넣어주는 모습",
+      })
+
+      const result = await extractRequestedImageBrief(
+        "test-key",
+        "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘"
+      )
+
+      expect(result).toEqual({
+        brief: "엄마가 아이 지갑에 용돈을 넣어주는 모습",
+        mode: "generate",
+        category: "generic",
+      })
+    })
+
+    it("웹 검색으로 메뉴판 사진을 요청하면 mode: search, category: menu를 반환한다", async () => {
+      generateContentMock.mockResolvedValueOnce({
+        text: "MODE: SEARCH\nCATEGORY: MENU\nBRIEF: 가게 메뉴판 사진",
+      })
+
+      const result = await extractRequestedImageBrief(
+        "test-key",
+        "음식 메뉴판 사진 웹 검색을 통해 추가해줘"
+      )
+
+      expect(result).toEqual({
+        brief: "가게 메뉴판 사진",
+        mode: "search",
+        category: "menu",
+      })
+    })
+
+    it("이미지 추가와 무관한 지시면 NONE 응답을 null로 변환한다", async () => {
+      generateContentMock.mockResolvedValueOnce({ text: "NONE" })
+
+      const result = await extractRequestedImageBrief("test-key", "어투를 더 발랄하게 해줘")
+
+      expect(result).toBeNull()
+    })
+
+    it("응답 형식이 깨져 BRIEF를 찾을 수 없으면 null을 반환한다", async () => {
       generateContentMock.mockResolvedValueOnce({
         text: "엄마가 아이 지갑에 용돈을 넣어주는 모습",
       })
@@ -146,14 +188,6 @@ describe("imageMatchLlm", () => {
         "test-key",
         "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘"
       )
-
-      expect(result).toBe("엄마가 아이 지갑에 용돈을 넣어주는 모습")
-    })
-
-    it("이미지 추가와 무관한 지시면 NONE 응답을 null로 변환한다", async () => {
-      generateContentMock.mockResolvedValueOnce({ text: "NONE" })
-
-      const result = await extractRequestedImageBrief("test-key", "어투를 더 발랄하게 해줘")
 
       expect(result).toBeNull()
     })

@@ -12,6 +12,7 @@ const {
   fetchNaverPlacePhotosMock,
   fetchNaverPlaceAiCategoryPhotosMock,
   inferFacilityFromReviewsMock,
+  inferMenuPricesFromReviewsMock,
   fetchMock,
   generateGroqTextMock,
   generateGroqVisionTextMock,
@@ -29,6 +30,7 @@ const {
   // 예기치 않게 하나씩 밀어버리는 사고로 이어진다 — 기본값 빈 배열로 완전히 격리한다.
   fetchNaverPlaceAiCategoryPhotosMock: vi.fn().mockResolvedValue([]),
   inferFacilityFromReviewsMock: vi.fn().mockResolvedValue(null),
+  inferMenuPricesFromReviewsMock: vi.fn().mockResolvedValue(null),
   // verifyImageRelevanceMock이 실제 구현을 대체하므로 원래는 fetch가 호출될 일이 없지만,
   // 혹시 놓친 경로가 실제 네트워크를 타지 않도록 안전망으로 항상 실패시켜둔다.
   fetchMock: vi.fn().mockResolvedValue({ ok: false }),
@@ -55,6 +57,7 @@ vi.mock("./naverLocalSearch", () => ({
 
 vi.mock("./naverReviewSearch", () => ({
   inferFacilityFromReviews: inferFacilityFromReviewsMock,
+  inferMenuPricesFromReviews: inferMenuPricesFromReviewsMock,
 }))
 
 vi.mock("./groqClient", () => ({
@@ -144,6 +147,7 @@ describe("llm", () => {
     fetchNaverPlacePhotosMock.mockReset().mockResolvedValue([])
     fetchNaverPlaceAiCategoryPhotosMock.mockReset().mockResolvedValue([])
     inferFacilityFromReviewsMock.mockReset().mockResolvedValue(null)
+    inferMenuPricesFromReviewsMock.mockReset().mockResolvedValue(null)
     fetchMock.mockReset().mockResolvedValue({ ok: false })
     generateGroqTextMock.mockReset().mockResolvedValue(null)
     generateGroqVisionTextMock.mockReset().mockResolvedValue(null)
@@ -215,7 +219,9 @@ describe("llm", () => {
         .mockResolvedValueOnce({
           text: "안녕하세요.\n\n용돈을 받아서 정말 기뻤던 하루였습니다 아이가 활짝 웃었어요.\n\n마무리 인사.",
         })
-        .mockResolvedValueOnce({ text: "엄마가 아이 지갑에 용돈을 넣어주는 모습" }) // extractRequestedImageBrief
+        .mockResolvedValueOnce({
+          text: "MODE: GENERATE\nCATEGORY: GENERIC\nBRIEF: 엄마가 아이 지갑에 용돈을 넣어주는 모습",
+        }) // extractRequestedImageBrief
         .mockResolvedValueOnce({
           candidates: [
             { content: { parts: [{ inlineData: { data: "REQIMG", mimeType: "image/png" } }] } },
@@ -245,7 +251,9 @@ describe("llm", () => {
         .mockResolvedValueOnce({
           text: "안녕하세요.\n\n용돈을 받아서 정말 기뻤던 하루였습니다 아이가 활짝 웃었어요.\n\n마무리 인사.",
         })
-        .mockResolvedValueOnce({ text: "엄마가 아이 지갑에 용돈을 넣어주는 모습" }) // extractRequestedImageBrief
+        .mockResolvedValueOnce({
+          text: "MODE: GENERATE\nCATEGORY: GENERIC\nBRIEF: 엄마가 아이 지갑에 용돈을 넣어주는 모습",
+        }) // extractRequestedImageBrief
         // 1차 시도: Gemini 이미지 파트 없음 → generateAiImage가 null 반환(Pollinations도
         // 아래 fetchMock이 실패로 응답해 최종 null)
         .mockResolvedValueOnce({ candidates: [{ content: { parts: [] } }] })
@@ -274,6 +282,127 @@ describe("llm", () => {
       })
 
       expect(result).toMatch(/https:\/\/image\.pollinations\.ai\/prompt\//)
+    })
+
+    it("aiInstructions가 '웹 검색으로 메뉴판 사진 추가'를 요청하면 AI 생성 대신 실제 검색 이미지를 메뉴판 자리에 채택한다", async () => {
+      process.env.LLM_API_KEY = "test-key"
+      searchRealImagesMock.mockImplementation(async (query: string) =>
+        query.includes("메뉴판") ? ["https://search.example.com/menu.jpg"] : []
+      )
+      fetchMock.mockResolvedValue({
+        ok: true,
+        headers: { get: () => "image/jpeg" },
+        arrayBuffer: async () => new ArrayBuffer(4),
+      })
+      generateContentMock
+        .mockResolvedValueOnce({
+          text: "안녕하세요.\n\n첫 번째 이야기입니다 여기에는 사진이 들어갈 만큼 충분히 긴 본문 내용이 있습니다.\n\n마무리 인사.",
+        })
+        .mockResolvedValueOnce({
+          text: "MODE: SEARCH\nCATEGORY: MENU\nBRIEF: 가게 메뉴판 사진",
+        }) // extractRequestedImageBrief
+        .mockResolvedValue({ text: "예" }) // 검색 후보 관련성 검증(비전) - 이후 모든 호출 공용
+
+      // 이 글은 첨부 사진이 하나도 없어 STEP 2(attachments.length > 0 조건)만으로는
+      // findMenuImageViaSearch가 트리거되지 않는 케이스다 — aiInstructions가 그 조건과
+      // 무관하게 실사 검색을 직접 트리거할 수 있어야 한다는 것을 검증한다.
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        aiInstructions: "음식 메뉴판 사진 웹 검색을 통해 추가해줘",
+      })
+
+      expect(searchRealImagesMock).toHaveBeenCalledWith("테스트 포스트 메뉴판", 5)
+      expect(result).toContain(
+        "[사진 원본 - 위치 유지, 절대 수정/삭제/설명 창작 금지: https://search.example.com/menu.jpg]"
+      )
+    })
+
+    it("웹 검색 요청이 왔지만 검색으로 이미지를 못 찾으면 AI 생성으로 폴백한다", async () => {
+      process.env.LLM_API_KEY = "test-key"
+      // searchRealImagesMock/searchGoogleImagesMock 기본값(빈 배열)을 그대로 둬 검색이
+      // 후보를 하나도 못 찾는 상황을 재현한다.
+      generateContentMock
+        .mockResolvedValueOnce({
+          text: "안녕하세요.\n\n첫 번째 이야기입니다 여기에는 사진이 들어갈 만큼 충분히 긴 본문 내용이 있습니다.\n\n마무리 인사.",
+        })
+        .mockResolvedValueOnce({
+          text: "MODE: SEARCH\nCATEGORY: MENU\nBRIEF: 가게 메뉴판 사진",
+        }) // extractRequestedImageBrief
+        .mockResolvedValueOnce({
+          candidates: [
+            { content: { parts: [{ inlineData: { data: "MENUIMG", mimeType: "image/png" } }] } },
+          ],
+        }) // 검색 실패 후 폴백한 generateIllustrativeImage
+
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        aiInstructions: "음식 메뉴판 사진 웹 검색을 통해 추가해줘",
+      })
+
+      expect(result).toContain("data:image/png;base64,MENUIMG")
+    })
+
+    it("첨부 사진 하나가 라벨상 메뉴판과 매장내부로 동시에 분류돼도, 두 슬롯에 중복 삽입되지 않는다 (회귀 테스트)", async () => {
+      // 실측 확인된 사고: 라벨/비전 분류가 한 사진에 isMenu와 isInterior를 동시에
+      // true로 매길 수 있는데, 메뉴판/매장내부 슬롯이 각자 독립적으로
+      // analyses.findIndex(a => a.isMenu) / (a => a.isInterior)를 계산해 같은 사진을
+      // 두 슬롯 모두에 중복 삽입했다("메뉴판 ▼"와 "매장 내부 ▼" 양쪽에 같은 사진).
+      process.env.LLM_API_KEY = "test-key"
+      generateContentMock.mockResolvedValueOnce({
+        text: "안녕하세요.\n\n메뉴판 ▼\n\n다양한 메뉴가 알차게 구성되어 있었다.\n\n매장 내부 ▼\n\n분위기가 아늑하고 좋았다 조명도 은은해서 마음에 들었음.\n\n마무리 인사.",
+      })
+
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        contentAttachments: [
+          { kind: "image", url: "https://s3.example.com/menu-interior.jpg", label: "메뉴판 겸 내부 사진" },
+        ],
+      })
+
+      const occurrences = result.split("https://s3.example.com/menu-interior.jpg").length - 1
+      expect(occurrences).toBe(1)
+    })
+
+    it("aiInstructions로 실사 메뉴판 검색을 요청하면, 이미 메뉴판으로 분류된 기존 첨부 사진이 있어도 새로 찾은 사진이 메뉴판 자리를 차지하고 기존 사진은 사라지지 않는다 (회귀 테스트)", async () => {
+      // 실측 확인된 사고: 첨부 사진 중 하나가 이미 메뉴판으로 분류돼 있으면
+      // menuFromAttachmentIndex가 그 사진을 먼저 집어가, aiInstructions로 새로 요청한
+      // 웹 검색 메뉴판 사진이 "메뉴판 ▼" 자리를 차지하지 못하고 일반 매칭 풀로 새어
+      // 들어가 매장 내부 등 엉뚱한 문단 옆에 붙었다. 명시적 요청은 기존 분류보다
+      // 우선해야 하고, 그렇다고 기존 첨부 사진이 통째로 누락돼서도 안 된다.
+      process.env.LLM_API_KEY = "test-key"
+      searchRealImagesMock.mockImplementation(async (query: string) =>
+        query.includes("메뉴판") ? ["https://search.example.com/real-menu.jpg"] : []
+      )
+      fetchMock.mockResolvedValue({
+        ok: true,
+        headers: { get: () => "image/jpeg" },
+        arrayBuffer: async () => new ArrayBuffer(4),
+      })
+      generateContentMock
+        .mockResolvedValueOnce({
+          text: "안녕하세요.\n\n메뉴판 ▼\n\n다양한 메뉴가 있었다 아주 훌륭한 구성이었다.\n\n첫 번째 이야기입니다 여기에는 사진이 들어갈 만큼 충분히 긴 본문 내용이 있습니다.\n\n마무리 인사.",
+        })
+        .mockResolvedValueOnce({
+          text: "MODE: SEARCH\nCATEGORY: MENU\nBRIEF: 실제 음식 메뉴판 사진",
+        }) // extractRequestedImageBrief
+        .mockResolvedValue({ text: "예" }) // 이후 모든 비전/매칭 호출 공용 폴백
+
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        aiInstructions: "음식 메뉴판 사진 웹 검색을 통해 추가해줘",
+        contentAttachments: [
+          { kind: "image", url: "https://s3.example.com/old-menu.jpg", label: "메뉴판 사진" },
+        ],
+      })
+
+      expect(result).toContain(
+        "[사진 원본 - 위치 유지, 절대 수정/삭제/설명 창작 금지: https://search.example.com/real-menu.jpg]"
+      )
+      // 기존 첨부 사진도 "전부 포함 불변식"에 따라 결과에서 사라지지 않아야 한다
+      expect(result).toContain("https://s3.example.com/old-menu.jpg")
+      // 각 사진은 한 번씩만 등장해야 한다(중복 삽입 없음)
+      expect(result.split("https://search.example.com/real-menu.jpg").length - 1).toBe(1)
+      expect(result.split("https://s3.example.com/old-menu.jpg").length - 1).toBe(1)
     })
 
     it("링크 첨부는 마커로 사용자 메시지에 들어가지만, 사진 첨부는 URL 마커 없이 캡션 힌트만 들어간다", async () => {
@@ -397,6 +526,34 @@ describe("llm", () => {
       )
       const callArgs = generateContentMock.mock.calls[0][0]
       expect(callArgs.contents).toContain("영업시간(리뷰 기준, 참고용): 매일 11:00-21:00")
+    })
+
+    it("aiInstructions로 단품 가격 표기를 요청하면, 노션 본문에 가격이 없어도 리뷰에서 확인된 가격이 '확인된 매장 정보'에 포함된다", async () => {
+      // 사용자가 지도 링크는 첨부했지만 본문에는 메뉴 가격을 적지 않은 상황을 재현한다.
+      // 시스템 프롬프트는 "확인되지 않은 가격은 지어내지 마라"를 강하게 명시하므로,
+      // 가격이 이 "확인된 매장 정보" 블록에 실려야만 aiInstructions의 "가격도 표기해줘"
+      // 요청을 모델이 안전하게 수행할 수 있다.
+      process.env.LLM_API_KEY = "test-key"
+      fetchNaverPlaceDetailMock.mockResolvedValueOnce({
+        name: "잇키",
+        roadAddress: "인천 부평구 마장로 397 1층",
+      })
+      inferMenuPricesFromReviewsMock.mockResolvedValueOnce("아메리카노 4500원\n라떼 5000원")
+      generateContentMock.mockResolvedValueOnce({ text: "생성된 초안 내용" })
+
+      await generateNaverDraft({
+        ...mockPost,
+        aiInstructions: "각 단품 메뉴를 소개할 때, 단품 가격도 표기해줘",
+        contentAttachments: [
+          { kind: "link", url: "https://map.naver.com/p/search/잇키/place/1370160067" },
+        ],
+      })
+
+      expect(inferMenuPricesFromReviewsMock).toHaveBeenCalledWith(expect.anything(), "잇키")
+      const callArgs = generateContentMock.mock.calls[0][0]
+      expect(callArgs.contents).toContain(
+        "메뉴 가격(리뷰 기준, 참고용):\n아메리카노 4500원\n라떼 5000원"
+      )
     })
 
     it("지도 링크가 있으면(place ID 확인됨) 대표 사진은 상호명 텍스트 웹 검색이 아니라 place ID로 등록된 실제 매장 사진만 시도한다 (회귀 테스트)", async () => {

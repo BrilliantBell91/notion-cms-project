@@ -177,20 +177,63 @@ function buildExtractRequestedImagePrompt(instructions: string): string {
 요구사항: "${instructions}"
 
 이 요구사항이 "본문에 없는 새로운 이미지를 추가/생성해달라"는 내용을 포함하는지 판단하세요.
-- 포함한다면, 그 이미지 장면을 이미지 생성 AI에게 그대로 전달할 수 있도록 다른 설명 없이 한 문장으로 간결하게 묘사해서 출력하세요.
-- 포함하지 않는다면(문체, 내용 강조, 기존 사진의 배치·순서 등 다른 종류의 요청이면) 정확히 "NONE"이라고만 답하세요.`
+- 포함하지 않는다면(문체, 내용 강조, 기존 사진의 배치·순서 등 다른 종류의 요청이면) 정확히 "NONE"이라고만 답하세요.
+- 포함한다면, 다른 설명 없이 아래 3줄 형식 그대로만 답하세요:
+MODE: SEARCH 또는 GENERATE
+CATEGORY: MENU 또는 EXTERIOR 또는 INTERIOR 또는 GENERIC
+BRIEF: 이미지 생성 AI에게 그대로 전달할 수 있는 한 문장 장면 묘사
+
+MODE 판단 기준:
+- 사용자가 "웹 검색", "실제 사진", "진짜 사진"처럼 실사(그림/일러스트가 아닌 진짜 촬영된 사진)를 원한다는 뜻을 밝히면 SEARCH.
+- 그 외(그려줘, 만들어줘, 일러스트로, 또는 실사/생성 여부를 특별히 밝히지 않음)는 GENERATE.
+
+CATEGORY 판단 기준:
+- 가게/식당의 메뉴판, 메뉴 사진을 요청하면 MENU.
+- 가게 외관, 간판을 요청하면 EXTERIOR.
+- 가게 내부, 인테리어를 요청하면 INTERIOR.
+- 그 외(음식 자체, 인포그래픽, 특정 장면 등)는 GENERIC.`
+}
+
+export interface RequestedImageBrief {
+  /** 이미지 생성 AI에게 그대로 전달할 수 있는 한 문장 장면 묘사(검색 모드에서는 참고용) */
+  brief: string
+  /** SEARCH: 실제 웹 검색으로 실사 이미지를 찾음. GENERATE: AI가 이미지를 새로 생성함 */
+  mode: "search" | "generate"
+  /** 검색 모드에서 어떤 검증된 검색 함수를 재사용할지 결정하는 분류 */
+  category: "menu" | "exterior" | "interior" | "generic"
+}
+
+function parseRequestedImageResponse(responseText: string): RequestedImageBrief | null {
+  const cleaned = responseText.trim()
+  if (!cleaned || /^NONE\b/i.test(cleaned)) return null
+
+  const modeMatch = cleaned.match(/MODE:\s*(SEARCH|GENERATE)/i)
+  const categoryMatch = cleaned.match(/CATEGORY:\s*(MENU|EXTERIOR|INTERIOR|GENERIC)/i)
+  const briefMatch = cleaned.match(/BRIEF:\s*(.+)/i)
+
+  // 형식이 깨지면(모델이 지시를 안 따름) 새 필드 없이 예전처럼 GENERATE로 안전하게
+  // 폴백한다 — 이미지 요청 자체는 인식됐으니 최소한 AI 생성 경로는 그대로 살린다.
+  if (!briefMatch) return null
+
+  const mode = modeMatch && /SEARCH/i.test(modeMatch[1]) ? "search" : "generate"
+  const category = categoryMatch
+    ? (categoryMatch[1].toLowerCase() as RequestedImageBrief["category"])
+    : "generic"
+
+  return { brief: briefMatch[1].trim().slice(0, 200), mode, category }
 }
 
 /**
  * post.aiInstructions(Notion "AI Requirements" 속성)가 "본문에 없는 새 이미지를
- * 추가해달라"는 요청을 포함하는지 판단하고, 포함하면 이미지 생성용 장면 묘사를
- * 반환한다. 그런 요청이 없거나(문체/배치 등 다른 종류) 판별 자체가 실패하면 null을
- * 반환해 호출부가 기존 파이프라인을 그대로 유지하도록 한다.
+ * 추가해달라"는 요청을 포함하는지 판단하고, 포함하면 어떤 방식(실사 검색 vs AI
+ * 생성)과 카테고리(메뉴판/외관/내부/기타)로 처리해야 하는지까지 함께 반환한다.
+ * 그런 요청이 없거나(문체/배치 등 다른 종류) 판별 자체가 실패하면 null을 반환해
+ * 호출부가 기존 파이프라인을 그대로 유지하도록 한다.
  */
 export async function extractRequestedImageBrief(
   apiKey: string,
   instructions: string
-): Promise<string | null> {
+): Promise<RequestedImageBrief | null> {
   const trimmed = instructions.trim()
   if (!trimmed) return null
 
@@ -206,9 +249,7 @@ export async function extractRequestedImageBrief(
   }
   if (!responseText) return null
 
-  const cleaned = responseText.trim()
-  if (!cleaned || /^NONE\b/i.test(cleaned)) return null
-  return cleaned.slice(0, 200)
+  return parseRequestedImageResponse(responseText)
 }
 
 // LLM 응답이 실제로 코스 순서를 지켰는지 검증한다. courseStage가 있는(UNKNOWN이 아닌)
