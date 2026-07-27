@@ -138,6 +138,33 @@ describe("imageGen", () => {
 
       expect(result).toBeNull()
     })
+
+    it("allowIllustratedPeople 기본값(false)이면 인물 배제 지시가 프롬프트에 들어간다", async () => {
+      generateContentMock.mockResolvedValueOnce({
+        candidates: [
+          { content: { parts: [{ inlineData: { data: "d", mimeType: "image/png" } }] } },
+        ],
+      })
+
+      await generateAiImage("test-key", "설명", "photo")
+
+      const prompt = generateContentMock.mock.calls[0][0].contents
+      expect(prompt).toContain("인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고")
+    })
+
+    it("allowIllustratedPeople=true이면 인물 표현을 허용하는 완화된 지시가 프롬프트에 들어간다", async () => {
+      generateContentMock.mockResolvedValueOnce({
+        candidates: [
+          { content: { parts: [{ inlineData: { data: "d", mimeType: "image/png" } }] } },
+        ],
+      })
+
+      await generateAiImage("test-key", "엄마가 아이 지갑에 돈을 넣어주는 모습", "summary", true)
+
+      const prompt = generateContentMock.mock.calls[0][0].contents
+      expect(prompt).toContain("요청받은 장면을 최대한 충실하게 표현하세요")
+      expect(prompt).not.toContain("인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고")
+    })
   })
 
   describe("verifyImageRelevance", () => {
@@ -242,6 +269,33 @@ describe("imageGen", () => {
       const result = await verifyImageRelevance("test-key", "https://example.com/a.jpg", "설명")
 
       expect(result).toBe("irrelevant")
+    })
+
+    it("source=generated, allowIllustratedPeople=false(기본)면 인물 주체 자체를 거부 기준으로 삼는다", async () => {
+      mockImageDownloadOk()
+      generateContentMock.mockResolvedValueOnce({ text: "예" })
+
+      await verifyImageRelevance("test-key", "https://example.com/a.jpg", "설명", "generated")
+
+      const prompt = generateContentMock.mock.calls[0][0].contents[0].parts[1].text
+      expect(prompt).toContain("특정 인물(얼굴이나 전신)이 이미지의 주요 피사체로 나옴")
+    })
+
+    it("source=generated, allowIllustratedPeople=true면 사실적 얼굴 클로즈업만 거부하고 일러스트 인물은 허용한다", async () => {
+      mockImageDownloadOk()
+      generateContentMock.mockResolvedValueOnce({ text: "예" })
+
+      await verifyImageRelevance(
+        "test-key",
+        "https://example.com/a.jpg",
+        "엄마가 아이 지갑에 돈을 넣어주는 모습",
+        "generated",
+        true
+      )
+
+      const prompt = generateContentMock.mock.calls[0][0].contents[0].parts[1].text
+      expect(prompt).toContain("단순화된 일러스트 캐릭터는 허용")
+      expect(prompt).not.toContain("특정 인물(얼굴이나 전신)이 이미지의 주요 피사체로 나옴")
     })
   })
 

@@ -232,6 +232,11 @@ describe("llm", () => {
       expect(generateContentMock.mock.calls[1][0].contents).toContain(
         "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘"
       )
+      // 명시적으로 요청한 이미지는 인물 배제 지시 대신 완화된(일러스트 인물 허용) 지시를 받아야
+      // "이미지는 붙었는데 내용이 요청과 다름" 문제가 재발하지 않는다.
+      const imageGenPrompt = generateContentMock.mock.calls[2][0].contents
+      expect(imageGenPrompt).toContain("요청받은 장면을 최대한 충실하게 표현하세요")
+      expect(imageGenPrompt).not.toContain("인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고")
     })
 
     it("링크 첨부는 마커로 사용자 메시지에 들어가지만, 사진 첨부는 URL 마커 없이 캡션 힌트만 들어간다", async () => {

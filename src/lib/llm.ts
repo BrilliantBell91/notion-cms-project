@@ -730,12 +730,19 @@ async function pickVerifiedCandidate(
 async function generateVerifiedAiImage(
   apiKey: string,
   description: string,
-  style: IllustrativeImageStyle
+  style: IllustrativeImageStyle,
+  allowIllustratedPeople: boolean = false
 ): Promise<string | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const imageUrl = await generateAiImage(apiKey, description, style)
+    const imageUrl = await generateAiImage(apiKey, description, style, allowIllustratedPeople)
     if (!imageUrl) continue
-    const relevance = await verifyImageRelevance(apiKey, imageUrl, description, "generated")
+    const relevance = await verifyImageRelevance(
+      apiKey,
+      imageUrl,
+      description,
+      "generated",
+      allowIllustratedPeople
+    )
     if (relevance === "unknown") {
       console.warn("[llm] AI 생성 이미지 검증 불가(모델 호출 실패) - 생성 프롬프트의 안전장치를 믿고 채택")
     }
@@ -1073,7 +1080,7 @@ async function insertImages(
   if (post.aiInstructions) {
     const requestedBrief = await extractRequestedImageBrief(apiKey, post.aiInstructions)
     if (requestedBrief) {
-      const requestedUrl = await generateVerifiedAiImage(apiKey, requestedBrief, "summary")
+      const requestedUrl = await generateVerifiedAiImage(apiKey, requestedBrief, "summary", true)
       if (requestedUrl) {
         attachments.push({ kind: "image", url: requestedUrl, label: requestedBrief })
         analyses.push({

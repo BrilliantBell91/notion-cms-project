@@ -16,6 +16,19 @@ function buildStyleInstruction(style: IllustrativeImageStyle): string {
     : "실사 사진 느낌으로 만들어주세요."
 }
 
+// 부족분(shortfall) 자동 채움용 범용 삽화는 장면 설명이 막연해서(문단 앞 60자 등),
+// 인물을 등장시키면 글과 무관한 낯선 인물 클로즈업이 뜬금없이 나오는 사고가 실측
+// 확인됐다(예: 놀이공원 후기 글에 무관한 인물 초상 사진). 반면 사용자가 aiInstructions로
+// 특정 장면을 명시적으로 요청한 경우(예: "엄마가 아이 지갑에 돈을 넣어주는 이미지")는
+// 애초에 사람의 동작이 요청의 핵심이라, 인물을 통째로 배제하면 요청 내용 자체가 빠져버려
+// "이미지는 붙었는데 내용이 요청과 다름" 문제로 이어진다(실측 확인). allowIllustratedPeople로
+// 이 두 경우를 구분해, 사용자가 명시적으로 요청한 이미지에 한해서만 인물 표현을 허용한다.
+function buildPersonInstruction(allowIllustratedPeople: boolean): string {
+  return allowIllustratedPeople
+    ? "요청받은 장면을 최대한 충실하게 표현하세요. 인물이 필요한 장면이면 단순한 일러스트/캐릭터로 표현하고, 실사 사진처럼 사실적인 얼굴 클로즈업만 피하세요."
+    : "인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고, 풍경·사물·분위기 위주로 표현해주세요."
+}
+
 // Gemini 이미지 생성 모델(gemini-2.5-flash-image)은 무료 티어에서 완전히 막혀있음이
 // 실측으로 확인됐다(Google API 응답: "limit: 0, model: gemini-2.5-flash-preview-image" —
 // 할당량 소진이 아니라 결제 미연동 시 애초에 호출 자체가 불가능). 결제 연동 전까지는
@@ -27,14 +40,16 @@ const POLLINATIONS_TIMEOUT_MS = 20_000
 
 async function generateImageWithPollinations(
   description: string,
-  style: IllustrativeImageStyle
+  style: IllustrativeImageStyle,
+  allowIllustratedPeople: boolean
 ): Promise<string | null> {
   try {
     // 설명이 짧거나 장면 정보가 부족하면 flux가 본문과 무관한 인물 클로즈업 사진으로
     // 대체하는 경향이 실측으로 확인되어(예: 놀이공원 후기 글에 뜬금없는 인물 초상 사진),
-    // 인물 클로즈업/초상 사진은 만들지 말라고 명시적으로 지시한다. safe=true로 선정성
-    // 있는 결과도 함께 걸러낸다. (이후 verifyImageRelevance()로 한 번 더 검증된다.)
-    const prompt = `${buildStyleInstruction(style)} ${description}. 인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고, 풍경·사물·분위기 위주로 표현해주세요. 텍스트나 워터마크, 로고 없이.`
+    // 기본적으로는 인물 클로즈업/초상 사진을 만들지 말라고 명시적으로 지시한다(아래
+    // buildPersonInstruction 참고 — 사용자가 명시적으로 요청한 이미지는 예외). safe=true로
+    // 선정성 있는 결과도 함께 걸러낸다. (이후 verifyImageRelevance()로 한 번 더 검증된다.)
+    const prompt = `${buildStyleInstruction(style)} ${description}. ${buildPersonInstruction(allowIllustratedPeople)} 텍스트나 워터마크, 로고 없이.`
     const seed = Math.floor(Math.random() * 1_000_000)
     const url = `${POLLINATIONS_BASE_URL}/${encodeURIComponent(prompt)}?model=${POLLINATIONS_MODEL}&width=1024&height=768&nologo=true&safe=true&seed=${seed}`
 
@@ -66,7 +81,8 @@ async function generateImageWithPollinations(
 export async function generateIllustrativeImage(
   apiKey: string,
   description: string,
-  style: IllustrativeImageStyle = "photo"
+  style: IllustrativeImageStyle = "photo",
+  allowIllustratedPeople: boolean = false
 ): Promise<string | null> {
   try {
     const ai = new GoogleGenAI({ apiKey })
@@ -75,7 +91,7 @@ ${buildStyleInstruction(style)}
 텍스트·워터마크·로고는 최소화하고 절대 큰 글자로 넣지 마세요.
 장면: ${description}
 특정 실존 장소나 인물이 아니라, 글의 분위기를 보여주는 일반적인 이미지로 만들어주세요.
-인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고, 풍경·사물·분위기 위주로 표현해주세요.`
+${buildPersonInstruction(allowIllustratedPeople)}`
 
     const response = await withRetry(() =>
       ai.models.generateContent({
@@ -103,11 +119,12 @@ ${buildStyleInstruction(style)}
 export async function generateAiImage(
   apiKey: string,
   description: string,
-  style: IllustrativeImageStyle = "photo"
+  style: IllustrativeImageStyle = "photo",
+  allowIllustratedPeople: boolean = false
 ): Promise<string | null> {
-  const geminiImage = await generateIllustrativeImage(apiKey, description, style)
+  const geminiImage = await generateIllustrativeImage(apiKey, description, style, allowIllustratedPeople)
   if (geminiImage) return geminiImage
-  return generateImageWithPollinations(description, style)
+  return generateImageWithPollinations(description, style, allowIllustratedPeople)
 }
 
 // 검색으로 찾은 이미지가 실제로 특정 가게/장소의 사진이라는 보장이 없어서(유명하지 않은
@@ -225,13 +242,24 @@ export type ImageRelevanceResult = "relevant" | "irrelevant" | "unknown"
 //   이미지가 전혀 안 만들어지던 회귀의 원인). 인물 주체·무관성만 검증하고 라벨 텍스트는 허용한다.
 export type ImageSource = "downloaded" | "generated"
 
-function buildVerifyPrompt(description: string, source: ImageSource): string {
+function buildVerifyPrompt(
+  description: string,
+  source: ImageSource,
+  allowIllustratedPeople: boolean = false
+): string {
   if (source === "generated") {
+    // allowIllustratedPeople=true(사용자가 명시적으로 요청한 이미지)는 생성 프롬프트
+    // 자체가 인물 표현을 허용하므로(buildPersonInstruction 참고), 검증 기준도 함께
+    // 완화해야 한다 — 그대로 두면 요청대로 인물을 그린 이미지가 매번 거부돼 결국
+    // 인물 없는 무관한 이미지만 통과하는 역효과가 생긴다.
+    const personRule = allowIllustratedPeople
+      ? "(1) 실사 사진처럼 사실적인 얼굴이 크게 확대되어 나옴(단순화된 일러스트 캐릭터는 허용)"
+      : "(1) 특정 인물(얼굴이나 전신)이 이미지의 주요 피사체로 나옴"
     return `이 AI 생성 이미지를 블로그 본문에 그대로 사용해도 되는지 판단해주세요.
 설명: "${description}"
 이 이미지는 카드뉴스/인포그래픽 스타일로 의도적으로 짧은 라벨 텍스트를 포함할 수 있습니다 — 텍스트나 그래픽 라벨이 있다는 이유만으로는 거부하지 마세요.
 다음 중 하나라도 해당하면 반드시 "아니오"라고만 답하세요:
-(1) 특정 인물(얼굴이나 전신)이 이미지의 주요 피사체로 나옴
+${personRule}
 (2) 설명과 실제로 무관함
 위 두 가지에 모두 해당하지 않고 설명과 실제로 관련 있으면 정확히 "예"만 답하세요.`
   }
@@ -248,7 +276,8 @@ export async function verifyImageRelevance(
   apiKey: string,
   imageUrl: string,
   description: string,
-  source: ImageSource = "downloaded"
+  source: ImageSource = "downloaded",
+  allowIllustratedPeople: boolean = false
 ): Promise<ImageRelevanceResult> {
   let mimeType: string
   let base64: string
@@ -278,7 +307,7 @@ export async function verifyImageRelevance(
             role: "user",
             parts: [
               { inlineData: { mimeType, data: base64 } },
-              { text: buildVerifyPrompt(description, source) },
+              { text: buildVerifyPrompt(description, source, allowIllustratedPeople) },
             ],
           },
         ],
@@ -297,7 +326,7 @@ export async function verifyImageRelevance(
 
   const groqAnswer = await generateGroqVisionText(
     [{ mimeType, data: base64 }],
-    buildVerifyPrompt(description, source)
+    buildVerifyPrompt(description, source, allowIllustratedPeople)
   )
   if (groqAnswer !== null) {
     return groqAnswer.trim().startsWith("예") ? "relevant" : "irrelevant"
