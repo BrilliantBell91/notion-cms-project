@@ -731,9 +731,13 @@ async function generateVerifiedAiImage(
   apiKey: string,
   description: string,
   style: IllustrativeImageStyle,
-  allowIllustratedPeople: boolean = false
+  allowIllustratedPeople: boolean = false,
+  maxAttempts: number = 2
 ): Promise<string | null> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // Pollinations는 호출마다 랜덤 seed를 새로 뽑으므로(generateImageWithPollinations 참고)
+  // 같은 설명으로 다시 호출해도 매번 다른 그림이 나온다 — 시도 횟수를 늘리는 것 자체가
+  // 유효한 폴백 강화 전략이다(Groq는 이미지 생성을 지원하지 않아 다른 "모델"로는 대체 불가).
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const imageUrl = await generateAiImage(apiKey, description, style, allowIllustratedPeople)
     if (!imageUrl) continue
     const relevance = await verifyImageRelevance(
@@ -1080,7 +1084,9 @@ async function insertImages(
   if (post.aiInstructions) {
     const requestedBrief = await extractRequestedImageBrief(apiKey, post.aiInstructions)
     if (requestedBrief) {
-      const requestedUrl = await generateVerifiedAiImage(apiKey, requestedBrief, "summary", true)
+      // 부족분 자동 채움(기본 2회)과 달리, 초안 1건당 최대 1장만 생성되는 명시적 요청
+      // 이미지는 시도 횟수를 늘려도 API 부담이 크지 않으므로 4회까지 시도한다.
+      const requestedUrl = await generateVerifiedAiImage(apiKey, requestedBrief, "summary", true, 4)
       if (requestedUrl) {
         attachments.push({ kind: "image", url: requestedUrl, label: requestedBrief })
         analyses.push({

@@ -239,6 +239,43 @@ describe("llm", () => {
       expect(imageGenPrompt).not.toContain("인물 클로즈업이나 얼굴이 크게 나오는 초상 사진은 만들지 말고")
     })
 
+    it("요청 이미지는 부족분 채움(2회)보다 많은 4회까지 시도해, 3번째 시도에서 성공해도 반영된다", async () => {
+      process.env.LLM_API_KEY = "test-key"
+      generateContentMock
+        .mockResolvedValueOnce({
+          text: "안녕하세요.\n\n용돈을 받아서 정말 기뻤던 하루였습니다 아이가 활짝 웃었어요.\n\n마무리 인사.",
+        })
+        .mockResolvedValueOnce({ text: "엄마가 아이 지갑에 용돈을 넣어주는 모습" }) // extractRequestedImageBrief
+        // 1차 시도: Gemini 이미지 파트 없음 → generateAiImage가 null 반환(Pollinations도
+        // 아래 fetchMock이 실패로 응답해 최종 null)
+        .mockResolvedValueOnce({ candidates: [{ content: { parts: [] } }] })
+        // 2차 시도: 동일하게 실패
+        .mockResolvedValueOnce({ candidates: [{ content: { parts: [] } }] })
+        // 3차 시도: 역시 Gemini는 실패하지만 Pollinations가 성공해 검증까지 감
+        .mockResolvedValueOnce({ candidates: [{ content: { parts: [] } }] })
+        .mockResolvedValueOnce({ text: "예" }) // verifyImageRelevance
+
+      fetchMock
+        .mockResolvedValueOnce({ ok: false }) // 1차: Pollinations 이미지 확인 실패
+        .mockResolvedValueOnce({ ok: false }) // 2차: Pollinations 이미지 확인 실패
+        .mockResolvedValueOnce({
+          ok: true,
+          headers: { get: () => "image/jpeg" },
+        }) // 3차: Pollinations 이미지 확인 성공
+        .mockResolvedValueOnce({
+          ok: true,
+          headers: { get: () => "image/jpeg" },
+          arrayBuffer: async () => new ArrayBuffer(4),
+        }) // verifyImageRelevance의 다운로드
+
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        aiInstructions: "엄마가 아이 지갑에 돈을 넣어주는 이미지 추가해줘",
+      })
+
+      expect(result).toMatch(/https:\/\/image\.pollinations\.ai\/prompt\//)
+    })
+
     it("링크 첨부는 마커로 사용자 메시지에 들어가지만, 사진 첨부는 URL 마커 없이 캡션 힌트만 들어간다", async () => {
       process.env.LLM_API_KEY = "test-key"
       generateContentMock.mockResolvedValueOnce({ text: "생성된 초안 내용" })
