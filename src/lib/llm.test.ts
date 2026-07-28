@@ -1820,6 +1820,32 @@ describe("llm", () => {
       expect(jeranMarkerIndex).toBeLessThan(jeranParagraphIndex)
     })
 
+    it("'매장 내부 ▼' 소제목 없이 '인테리어'라는 단어로만 잡담을 이어 써도, 그 문단에는 사진이 배정되지 않는다 (회귀 테스트)", async () => {
+      // 실측 확인된 사고: "매장 내부 ▼" 소제목 없이 "내부로 들어오면... 세련된
+      // 인테리어가 반겨줌" 식으로 잡담을 본문에 바로 이어 쓴 경우,
+      // ATMOSPHERE_COMMENT_PATTERN이 "분위기"라는 단어 자체는 못 찾아 이 문단을
+      // 후보에서 제외하지 못했고, 그 결과 이 문단에 엉뚱한 음식 사진이 붙었다
+      // ("내부 분위기를 설명하다 갑자기 음식 사진이 첨부됨" 신고).
+      // 이 문단이 유일한 후보 문단이 되도록 다른 후보 문단은 두지 않는다 — 인테리어
+      // 잡담 문단이 candidates에서 제대로 제외되면 유효한 후보가 0개가 되어 사진이
+      // 아예 삽입되지 않고(전부 포함 불변식보다 "엉뚱한 문단에 붙임 방지"가 우선), 만약
+      // 제외에 실패하면(버그) 이 문단에 사진이 붙어 마커가 나타난다 — 두 결과가 명확히
+      // 구분되므로 "사진 → 설명"(prepend)이냐 append냐로 인한 위치 모호성 없이 검증할 수 있다.
+      process.env.LLM_API_KEY = "test-key"
+      generateContentMock.mockResolvedValueOnce({
+        text: "안녕하세요.\n\n내부로 들어오면 외관이랑은 또 다르게 엄청 세련된 인테리어가 반겨줌.ㅎㅎㅎ\n\n마무리 인사.",
+      })
+
+      const { content: result } = await generateNaverDraft({
+        ...mockPost,
+        contentAttachments: [
+          { kind: "image", url: "https://s3.example.com/pasta.jpg", label: "파스타 사진" },
+        ],
+      })
+
+      expect(result).not.toContain("[사진 원본")
+    })
+
     it("'[참고링크]' 대괄호 없이 맨 URL만 남긴 지도 문단에는 사진이 끼어들지 않는다 (회귀 테스트)", async () => {
       // 실측 확인된 사고: LLM이 "[참고링크 - ...]" 마커 형식 없이 URL을 맨 텍스트로
       // 남기면("위치는 요기 ▼\nhttps://map.naver.com/...") 대괄호 마커 검사를 통과해

@@ -17,9 +17,9 @@ const EXTERIOR_CLASSIFY_PROMPT = `이 사진이 가게/매장/장소의 외관(�
 음식, 실내 인테리어, 메뉴판, 사람 얼굴 클로즈업 등은 외관 사진이 아닙니다.
 외관 사진이면 정확히 "예"만, 아니면 정확히 "아니오"만 답하세요.`
 
-const MENU_CLASSIFY_PROMPT = `이 사진이 가게/매장의 메뉴판(가격이 적힌 메뉴 목록판) 사진인지 판단해주세요.
-음식 자체 클로즈업, 실내 인테리어, 건물 외관, 사람 얼굴 클로즈업 등은 메뉴판 사진이 아닙니다.
-메뉴판 사진이면 정확히 "예"만, 아니면 정확히 "아니오"만 답하세요.`
+const MENU_CLASSIFY_PROMPT = `이 사진이 가게/매장의 "음식" 메뉴판(요리 이름과 가격이 함께 적힌 메뉴 목록판) 사진인지 판단해주세요.
+와인/음료/주류 전용 메뉴판(가게에 비치된 협찬 와인 리스트 등), 음식 자체 클로즈업, 실내 인테리어, 건물 외관, 사람 얼굴 클로즈업 등은 음식 메뉴판이 아닙니다.
+음식 메뉴판이면 정확히 "예"만, 아니면 정확히 "아니오"만 답하세요.`
 
 const INTERIOR_CLASSIFY_PROMPT = `이 사진이 가게/매장의 내부(실내 인테리어, 좌석, 테이블, 홀 전경 등)를 보여주는 사진인지 판단해주세요.
 음식 자체 클로즈업, 메뉴판, 건물 외관(정면/간판/입구), 사람 얼굴 클로즈업 등은 매장 내부 사진이 아닙니다.
@@ -53,16 +53,26 @@ async function findCategoryImage(
   placeId: string | null | undefined,
   classifyPrompt: string,
   fallbackToWebSearch: boolean,
-  aiCategory: NaverPlaceAiPhotoCategory
+  aiCategory: NaverPlaceAiPhotoCategory,
+  verifyAiPhotos: boolean
 ): Promise<string | null> {
   if (!apiKey) return null
 
   if (placeId) {
-    // 네이버 자체 AI가 이미 "외부"/"메뉴판" 등으로 분류해둔 사진을 최우선으로 쓴다 —
-    // 이 place 전용 사진이고 우리 쪽 비전 분류를 거치지 않아도 될 만큼 신뢰도가 높다고
-    // 실측으로 확인됐다(자세한 배경은 fetchNaverPlaceAiCategoryPhotos 주석 참고).
+    // 네이버 자체 AI가 이미 "외부"/"메뉴판" 등으로 분류해둔 사진을 우선 후보로 쓴다.
+    // 외관(EXTERIOR)은 이 분류만으로 비전 검증 없이 바로 채택해도 신뢰도가 높다고
+    // 실측으로 확인됐지만(verifyAiPhotos=false), 메뉴판(MENU) 카테고리는 네이버가
+    // "메뉴판"으로 묶어 분류한 사진에 와인/음료 리스트 같은 비-음식 메뉴판도 섞여
+    // 있어(실측 확인: 협찬 무알콜 와인 리스트 사진이 첫 후보로 반환됨), 음식 메뉴판인지
+    // 다시 한번 비전으로 검증해야 한다(verifyAiPhotos=true).
     const aiPhotos = await fetchNaverPlaceAiCategoryPhotos(placeId, aiCategory, MAX_CANDIDATES_TO_VERIFY)
-    if (aiPhotos.length > 0) return aiPhotos[0]
+    if (verifyAiPhotos) {
+      for (const candidate of aiPhotos) {
+        if (await classifyPhoto(apiKey, candidate, classifyPrompt)) return candidate
+      }
+    } else if (aiPhotos.length > 0) {
+      return aiPhotos[0]
+    }
 
     const verifiedPhotos = await fetchNaverPlacePhotos(placeId, MAX_CANDIDATES_TO_VERIFY)
     for (const candidate of verifiedPhotos) {
@@ -96,7 +106,7 @@ export async function findExteriorImageViaSearch(
   placeId?: string | null
 ): Promise<string | null> {
   const query = `${cleanTitleForSearch(postTitle)} 외관`
-  return findCategoryImage(apiKey, query, placeId, EXTERIOR_CLASSIFY_PROMPT, false, "EXTERIOR")
+  return findCategoryImage(apiKey, query, placeId, EXTERIOR_CLASSIFY_PROMPT, false, "EXTERIOR", false)
 }
 
 /**
@@ -112,7 +122,7 @@ export async function findMenuImageViaSearch(
   placeId?: string | null
 ): Promise<string | null> {
   const query = `${cleanTitleForSearch(postTitle)} 메뉴판`
-  return findCategoryImage(apiKey, query, placeId, MENU_CLASSIFY_PROMPT, true, "MENU")
+  return findCategoryImage(apiKey, query, placeId, MENU_CLASSIFY_PROMPT, true, "MENU", true)
 }
 
 /**
@@ -129,5 +139,5 @@ export async function findInteriorImageViaSearch(
   placeId?: string | null
 ): Promise<string | null> {
   const query = `${cleanTitleForSearch(postTitle)} 내부`
-  return findCategoryImage(apiKey, query, placeId, INTERIOR_CLASSIFY_PROMPT, true, "INTERIOR")
+  return findCategoryImage(apiKey, query, placeId, INTERIOR_CLASSIFY_PROMPT, true, "INTERIOR", false)
 }

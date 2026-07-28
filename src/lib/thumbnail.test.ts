@@ -141,11 +141,13 @@ describe("thumbnail", () => {
   })
 
   describe("findMenuImageViaSearch", () => {
-    it("placeId가 있으면 네이버 AI 분류(메뉴판) 사진을 최우선으로 반환한다 (회귀 테스트)", async () => {
+    it("placeId가 있으면 네이버 AI 분류(메뉴판) 사진을 후보로 우선 검증해 반환한다 (회귀 테스트)", async () => {
       // 실측 확인된 사고: 상호명 텍스트 웹 검색 폴백이 이 가게와 무관한 다른 매장의
       // 메뉴판 사진을 가져왔다. 네이버가 이 place 전용으로 이미 "메뉴판"으로 분류해둔
-      // 사진이 있으면 그걸 최우선으로 써야 무관한 사진이 섞이지 않는다.
+      // 사진이 있으면 그걸 최우선 후보로 써야 무관한 사진이 섞이지 않는다.
       fetchNaverPlaceAiCategoryPhotosMock.mockResolvedValueOnce(["https://place.naver.com/ai-menu.jpg"])
+      mockImageDownloadOk()
+      generateContentMock.mockResolvedValueOnce({ text: "예" })
 
       const result = await findMenuImageViaSearch("test-key", "부평 이자카야 잇키", "12345")
 
@@ -153,6 +155,25 @@ describe("thumbnail", () => {
       expect(fetchNaverPlaceAiCategoryPhotosMock).toHaveBeenCalledWith("12345", "MENU", 4)
       expect(fetchNaverPlacePhotosMock).not.toHaveBeenCalled()
       expect(searchRealImagesMock).not.toHaveBeenCalled()
+    })
+
+    it("AI 분류(메뉴판) 사진이 와인/음료 리스트 등 음식 메뉴판이 아니면 다음 후보로 넘어간다 (회귀 테스트)", async () => {
+      // 실측 확인된 사고: 네이버의 "MENU" AI 분류가 와인/음료 리스트 사진도 함께
+      // 묶어서, 첫 후보를 검증 없이 그대로 채택하면 실제로는 음식 메뉴판이 아닌
+      // 사진이 "메뉴판 ▼" 자리에 붙었다. 첫 후보가 음식 메뉴판이 아니면 다음 AI
+      // 분류 후보를 마저 검증해야 한다.
+      fetchNaverPlaceAiCategoryPhotosMock.mockResolvedValueOnce([
+        "https://place.naver.com/wine-list.jpg",
+        "https://place.naver.com/food-menu.jpg",
+      ])
+      mockImageDownloadOk()
+      generateContentMock.mockResolvedValueOnce({ text: "아니오" }) // 와인 리스트는 음식 메뉴판이 아님
+      mockImageDownloadOk()
+      generateContentMock.mockResolvedValueOnce({ text: "예" }) // 두 번째 후보가 음식 메뉴판임
+
+      const result = await findMenuImageViaSearch("test-key", "부평 이자카야 잇키", "12345")
+
+      expect(result).toBe("https://place.naver.com/food-menu.jpg")
     })
 
     it("AI 분류 사진이 없으면 place ID의 실제 등록 사진 중 메뉴판을 검증해 반환한다", async () => {
